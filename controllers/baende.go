@@ -3,7 +3,6 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,106 +68,30 @@ type BaendeRelationLink struct {
 	Label string
 }
 
-type baendeFilterData struct {
-	Statuses     []map[string]string
-	StatusLabels map[string]string
-	Agents       []baendeLazyFilterOption
-	AgentLabels  map[string]string
-	Users        []baendeLazyFilterOption
-	UserLabels   map[string]string
-	Places       []baendeLazyFilterOption
-	PlaceLabels  map[string]string
-	Years        []int
-	YearLabels   map[string]string
-	Series       []baendeLazyFilterOption
-	SeriesLabels map[string]string
-}
-
-type baendeLazyFilterOption struct {
-	Value       string
-	Label       string
-	Meta        string
-	MetaIsBadge bool
-}
-
-type baendeLazyFilterData struct {
-	Kind        string
-	Title       string
-	Placeholder string
-	SpinnerID   string
-	Options     []baendeLazyFilterOption
-}
-
 func (p *BaendePage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
 	app := ia.Core()
 	rg := router.Group(URL_BAENDE)
-	rg.GET("", p.handlePage(engine, app, ia))
-	rg.GET("results/", p.handleResults(engine, app, ia))
-	rg.GET("more/", p.handleMore(engine, app, ia))
-	rg.GET("filters/{kind}/", p.handleFilterOptions(engine, app, ia))
+	bindAdminListRoutes(rg, engine, adminListRouteSpec{
+		PageTemplate:    p.Template,
+		PageLayout:      p.Layout,
+		ResultsTemplate: URL_BAENDE_RESULTS,
+		MoreTemplate:    TEMPLATE_BAENDE_MORE,
+		FilterTemplate:  TEMPLATE_BAENDE_FILTERS,
+		BuildData: func(e *core.RequestEvent, req *templating.Request, showAggregated, includePageMeta bool) (map[string]any, error) {
+			return p.buildResultData(app, ia, e, req, showAggregated, includePageMeta)
+		},
+		BuildFilter: func(kind string) (*adminLazyFilterData, error) {
+			return buildBaendeLazyFilterData(ia, kind)
+		},
+	})
 	rg.GET("delete-info/{id}", p.handleDeleteInfo(engine, app))
 	return nil
 }
 
-func (p *BaendePage) handlePage(engine *templating.Engine, app core.App, ma pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_BAENDE_LOGIN_REDIRECT+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, ma, e, req, true, true)
-		if err != nil {
-			return engine.Response404(e, err, data)
-		}
-		return engine.Response200(e, p.Template, data, adminPageLayout(e, p.Layout))
-	}
-}
-
-func (p *BaendePage) handleResults(engine *templating.Engine, app core.App, ma pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_BAENDE_LOGIN_REDIRECT+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, ma, e, req, true, false)
-		if err != nil {
-			return engine.Response404(e, err, data)
-		}
-		return engine.Response200(e, URL_BAENDE_RESULTS, data, pagemodels.LAYOUT_FRAGMENT)
-	}
-}
-
-func (p *BaendePage) handleFilterOptions(engine *templating.Engine, app core.App, ma pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			return e.Redirect(303, URL_BAENDE_LOGIN)
-		}
-
-		data, err := buildBaendeLazyFilterData(ma, e.Request.PathValue("kind"))
-		if err != nil {
-			return engine.Response404(e, err, nil)
-		}
-
-		return engine.Response200(e, TEMPLATE_BAENDE_FILTERS, map[string]any{
-			"Kind":        data.Kind,
-			"Title":       data.Title,
-			"Placeholder": data.Placeholder,
-			"SpinnerID":   data.SpinnerID,
-			"Options":     data.Options,
-		}, pagemodels.LAYOUT_FRAGMENT)
-	}
-}
-
 func (p *BaendePage) handleDeleteInfo(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			return e.Redirect(303, URL_BAENDE_LOGIN)
+		if _, redir := requireAdminUserRedirect(e, false); redir != nil {
+			return redir
 		}
 
 		id := e.Request.PathValue("id")
@@ -215,30 +138,17 @@ func (p *BaendePage) buildResultData(app core.App, ma pagemodels.IApp, e *core.R
 		return data, fmt.Errorf("unexpected app type %T", ma)
 	}
 
-	// Get offset from query params (default 0)
-	offset := 0
-	if offsetStr := e.Request.URL.Query().Get("offset"); offsetStr != "" {
-		if val, err := strconv.Atoi(offsetStr); err == nil && val >= 0 {
-			offset = val
-		}
-	}
+	offset := parseAdminOffsetParam(e)
 
 	// Get filters from query params
 	search := strings.TrimSpace(e.Request.URL.Query().Get("search"))
-	letter := normalizeAdminLetter(e.Request.URL.Query().Get("letter"))
+	letter := parseAdminLetterParam(e)
 	status := strings.TrimSpace(e.Request.URL.Query().Get("status"))
 	person := strings.TrimSpace(e.Request.URL.Query().Get("person"))
 	user := strings.TrimSpace(e.Request.URL.Query().Get("user"))
 	yearStr := strings.TrimSpace(e.Request.URL.Query().Get("year"))
 	place := strings.TrimSpace(e.Request.URL.Query().Get("place"))
 	series := strings.TrimSpace(e.Request.URL.Query().Get("series"))
-
-	// Validate letter
-	if letter != "" {
-		if letter < "A" || letter > "Z" {
-			letter = ""
-		}
-	}
 
 	// Get sort parameters
 	sort := strings.ToLower(strings.TrimSpace(e.Request.URL.Query().Get("sort")))
@@ -305,11 +215,15 @@ func (p *BaendePage) buildResultData(app core.App, ma pagemodels.IApp, e *core.R
 		data["search"] = trimmedSearch
 	}
 	if letter != "" {
-		filteredEntries = filterEntriesByLetter(filteredEntries, letter)
+		normLetter := normalizeAdminLetter(letter)
+		filteredEntries = filterEntries(filteredEntries, func(e *dbmodels.Entry) bool {
+			return normalizedAdminInitial(e.PreferredTitle()) == normLetter
+		})
 	}
-
 	if status != "" {
-		filteredEntries = filterEntriesByStatus(filteredEntries, status)
+		filteredEntries = filterEntries(filteredEntries, func(e *dbmodels.Entry) bool {
+			return e.EditState() == status
+		})
 	}
 	if person != "" {
 		filteredEntries, err = filterEntriesByAgent(app, filteredEntries, person)
@@ -318,18 +232,23 @@ func (p *BaendePage) buildResultData(app core.App, ma pagemodels.IApp, e *core.R
 		}
 	}
 	if user != "" {
-		filteredEntries = filterEntriesByEditor(filteredEntries, user)
+		filteredEntries = filterEntries(filteredEntries, func(e *dbmodels.Entry) bool {
+			return e.Editor() == user
+		})
 	}
 	if yearStr != "" {
-		yearVal, err := strconv.Atoi(yearStr)
-		if err != nil {
+		if yearVal, err := strconv.Atoi(yearStr); err != nil {
 			filteredEntries = []*dbmodels.Entry{}
 		} else {
-			filteredEntries = filterEntriesByYear(filteredEntries, yearVal)
+			filteredEntries = filterEntries(filteredEntries, func(e *dbmodels.Entry) bool {
+				return e.Year() == yearVal
+			})
 		}
 	}
 	if place != "" {
-		filteredEntries = filterEntriesByPlace(filteredEntries, place)
+		filteredEntries = filterEntries(filteredEntries, func(e *dbmodels.Entry) bool {
+			return slices.Contains(e.Places(), place)
+		})
 	}
 	if series != "" {
 		filteredEntries, err = filterEntriesBySeries(app, filteredEntries, series)
@@ -524,65 +443,6 @@ func buildBaendeSelectedFilterLabelsDirect(displayApp *musapp.App, usersMap map[
 	return labels
 }
 
-func buildBaendeSelectedFilterLabels(filterData *baendeFilterData, status, person, user, year, place, series string) map[string]string {
-	labels := map[string]string{
-		"status": "",
-		"person": "",
-		"user":   "",
-		"year":   "",
-		"place":  "",
-		"series": "",
-	}
-	if filterData == nil {
-		return labels
-	}
-
-	if status != "" {
-		if label, ok := filterData.StatusLabels[status]; ok && label != "" {
-			labels["status"] = label
-		} else {
-			labels["status"] = status
-		}
-	}
-	if person != "" {
-		if label, ok := filterData.AgentLabels[person]; ok && label != "" {
-			labels["person"] = label
-		} else {
-			labels["person"] = person
-		}
-	}
-	if user != "" {
-		if label, ok := filterData.UserLabels[user]; ok && label != "" {
-			labels["user"] = label
-		} else {
-			labels["user"] = user
-		}
-	}
-	if year != "" {
-		if label, ok := filterData.YearLabels[year]; ok && label != "" {
-			labels["year"] = label
-		} else {
-			labels["year"] = year
-		}
-	}
-	if place != "" {
-		if label, ok := filterData.PlaceLabels[place]; ok && label != "" {
-			labels["place"] = label
-		} else {
-			labels["place"] = place
-		}
-	}
-	if series != "" {
-		if label, ok := filterData.SeriesLabels[series]; ok && label != "" {
-			labels["series"] = label
-		} else {
-			labels["series"] = series
-		}
-	}
-
-	return labels
-}
-
 func selectBaendeSortedEntries(sortedEntries map[string][]*dbmodels.Entry, sort string) []*dbmodels.Entry {
 	if sortedEntries == nil {
 		return nil
@@ -637,36 +497,22 @@ func cloneBaendeEntrySlice(entries []*dbmodels.Entry) []*dbmodels.Entry {
 	return cloned
 }
 
-func toAnyStrings(values []string) []any {
-	res := make([]any, len(values))
-	for i, value := range values {
-		res[i] = value
-	}
-	return res
-}
-
-func entryIDsFromAgentRelations(rels []*dbmodels.REntriesAgents) map[string]struct{} {
+func entryIDsFromRelations[T interface {
+	comparable
+	Entry() string
+}](rels []T) map[string]struct{} {
+	var zero T
 	ids := make(map[string]struct{}, len(rels))
 	for _, rel := range rels {
-		if rel != nil && rel.Entry() != "" {
+		if rel != zero && rel.Entry() != "" {
 			ids[rel.Entry()] = struct{}{}
 		}
 	}
 	return ids
 }
 
-func entryIDsFromSeriesRelations(rels []*dbmodels.REntriesSeries) map[string]struct{} {
-	ids := make(map[string]struct{}, len(rels))
-	for _, rel := range rels {
-		if rel != nil && rel.Entry() != "" {
-			ids[rel.Entry()] = struct{}{}
-		}
-	}
-	return ids
-}
-
-func buildBaendeAgentOptions(app core.App, displayApp *musapp.App, agentIDs []string) ([]baendeLazyFilterOption, map[string]string, error) {
-	options := make([]baendeLazyFilterOption, 0, len(agentIDs))
+func buildBaendeAgentOptions(app core.App, displayApp *musapp.App, agentIDs []string) ([]adminLazyFilterOption, map[string]string, error) {
+	options := make([]adminLazyFilterOption, 0, len(agentIDs))
 	labels := make(map[string]string, len(agentIDs))
 	if len(agentIDs) == 0 {
 		return options, labels, nil
@@ -675,7 +521,7 @@ func buildBaendeAgentOptions(app core.App, displayApp *musapp.App, agentIDs []st
 	for _, agentID := range agentIDs {
 		display := displayApp.GetAgentDisplay(agentID)
 		label := agentID
-		option := baendeLazyFilterOption{Value: agentID, Label: label}
+		option := adminLazyFilterOption{Value: agentID, Label: label}
 		if display != nil {
 			if name := strings.TrimSpace(display.Name); name != "" {
 				label = name
@@ -695,34 +541,36 @@ func buildBaendeAgentOptions(app core.App, displayApp *musapp.App, agentIDs []st
 	return options, labels, nil
 }
 
-func buildBaendePlaceOptions(displayApp *musapp.App, placeIDs []string) ([]baendeLazyFilterOption, map[string]string) {
-	options := make([]baendeLazyFilterOption, 0, len(placeIDs))
-	labels := make(map[string]string, len(placeIDs))
-	for _, placeID := range placeIDs {
-		display := displayApp.GetPlaceDisplay(placeID)
-		label := placeID
-		if display != nil && strings.TrimSpace(display.Name) != "" {
-			label = display.Name
+func buildDisplayFilterOptions(ids []string, nameOf func(string) string) ([]adminLazyFilterOption, map[string]string) {
+	options := make([]adminLazyFilterOption, 0, len(ids))
+	labels := make(map[string]string, len(ids))
+	for _, id := range ids {
+		label := id
+		if name := strings.TrimSpace(nameOf(id)); name != "" {
+			label = name
 		}
-		labels[placeID] = label
-		options = append(options, baendeLazyFilterOption{Value: placeID, Label: label})
+		labels[id] = label
+		options = append(options, adminLazyFilterOption{Value: id, Label: label})
 	}
 	return options, labels
 }
 
-func buildBaendeSeriesOptions(displayApp *musapp.App, seriesIDs []string) ([]baendeLazyFilterOption, map[string]string) {
-	options := make([]baendeLazyFilterOption, 0, len(seriesIDs))
-	labels := make(map[string]string, len(seriesIDs))
-	for _, seriesID := range seriesIDs {
-		display := displayApp.GetSeriesDisplay(seriesID)
-		label := seriesID
-		if display != nil && strings.TrimSpace(display.Name) != "" {
-			label = display.Name
+func buildBaendePlaceOptions(displayApp *musapp.App, placeIDs []string) ([]adminLazyFilterOption, map[string]string) {
+	return buildDisplayFilterOptions(placeIDs, func(id string) string {
+		if d := displayApp.GetPlaceDisplay(id); d != nil {
+			return d.Name
 		}
-		labels[seriesID] = label
-		options = append(options, baendeLazyFilterOption{Value: seriesID, Label: label})
-	}
-	return options, labels
+		return ""
+	})
+}
+
+func buildBaendeSeriesOptions(displayApp *musapp.App, seriesIDs []string) ([]adminLazyFilterOption, map[string]string) {
+	return buildDisplayFilterOptions(seriesIDs, func(id string) string {
+		if d := displayApp.GetSeriesDisplay(id); d != nil {
+			return d.Name
+		}
+		return ""
+	})
 }
 
 func loadBaendeItemsMap(app core.App, entries []*dbmodels.Entry) (map[string][]*dbmodels.Item, error) {
@@ -771,59 +619,6 @@ func loadBaendeEntryAgentsMap(app core.App, entries []*dbmodels.Entry) (map[stri
 	return entryAgentsMap, nil
 }
 
-func loadBaendeSeriesData(app core.App, entries []*dbmodels.Entry) (map[string]*dbmodels.Series, map[string][]*dbmodels.REntriesSeries, error) {
-	seriesMap := map[string]*dbmodels.Series{}
-	entrySeriesMap := map[string][]*dbmodels.REntriesSeries{}
-	if len(entries) == 0 {
-		return seriesMap, entrySeriesMap, nil
-	}
-
-	seenSeries := map[string]struct{}{}
-	seriesIDs := []string{}
-
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		if sid := entry.Series(); sid != "" {
-			if _, ok := seenSeries[sid]; !ok {
-				seenSeries[sid] = struct{}{}
-				seriesIDs = append(seriesIDs, sid)
-			}
-		}
-	}
-
-	rels, err := dbmodels.REntriesSeries_Entries(app, dbmodels.Ids(entries))
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, rel := range rels {
-		if rel == nil {
-			continue
-		}
-		entrySeriesMap[rel.Entry()] = append(entrySeriesMap[rel.Entry()], rel)
-		if rel.Series() != "" {
-			if _, ok := seenSeries[rel.Series()]; !ok {
-				seenSeries[rel.Series()] = struct{}{}
-				seriesIDs = append(seriesIDs, rel.Series())
-			}
-		}
-	}
-	if len(seriesIDs) == 0 {
-		return seriesMap, entrySeriesMap, nil
-	}
-	series, err := dbmodels.Series_IDs(app, toAnyStrings(seriesIDs))
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, item := range series {
-		if item != nil {
-			seriesMap[item.Id] = item
-		}
-	}
-	return seriesMap, entrySeriesMap, nil
-}
-
 func loadBaendeContentsCount(musenalmApp *musapp.App, entries []*dbmodels.Entry) (map[string]int, error) {
 	summaryCache, err := musenalmApp.EnsureEntrySummaryCache()
 	if err != nil {
@@ -838,23 +633,6 @@ func loadBaendeContentsCount(musenalmApp *musapp.App, entries []*dbmodels.Entry)
 		counts[entry.Id] = summaryCache.Entries[entry.Id].ContentCount
 	}
 	return counts, nil
-}
-
-func buildBaendeFilterData(entries []*dbmodels.Entry, usersMap map[string]*dbmodels.User, agentOptions []baendeLazyFilterOption, placeOptions []baendeLazyFilterOption, seriesOptions []baendeLazyFilterOption, agentLabels map[string]string, placeLabels map[string]string, seriesLabels map[string]string) *baendeFilterData {
-	return &baendeFilterData{
-		Statuses:     buildStatusFilters(),
-		StatusLabels: buildStatusLabelMap(),
-		Agents:       agentOptions,
-		AgentLabels:  agentLabels,
-		Users:        buildUserFilters(usersMap),
-		UserLabels:   buildUserLabelMap(usersMap),
-		Places:       placeOptions,
-		PlaceLabels:  placeLabels,
-		Years:        buildYearFilters(entries),
-		YearLabels:   buildYearLabelMap(entries),
-		Series:       seriesOptions,
-		SeriesLabels: seriesLabels,
-	}
 }
 
 func loadBaendeEntrySeriesMap(app core.App, entries []*dbmodels.Entry) (map[string][]*dbmodels.REntriesSeries, error) {
@@ -874,7 +652,7 @@ func loadBaendeEntrySeriesMap(app core.App, entries []*dbmodels.Entry) (map[stri
 	return entrySeriesMap, nil
 }
 
-func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*baendeLazyFilterData, error) {
+func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*adminLazyFilterData, error) {
 	displayApp, ok := ma.(*musapp.App)
 	if !ok {
 		return nil, fmt.Errorf("unexpected app type %T", ma)
@@ -890,7 +668,7 @@ func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*baendeLazyFilt
 		if err != nil {
 			return nil, err
 		}
-		return &baendeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Person",
 			Placeholder: "Personen filtern...",
@@ -902,7 +680,7 @@ func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*baendeLazyFilt
 		if err != nil {
 			return nil, err
 		}
-		return &baendeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Benutzer",
 			Placeholder: "Benutzer filtern...",
@@ -910,39 +688,14 @@ func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*baendeLazyFilt
 			Options:     buildUserFilters(cache.Users),
 		}, nil
 	case "year":
-		cache, err := displayApp.EnsureBaendeCache()
-		if err != nil {
-			return nil, err
-		}
-		years := cache.Years
-		if len(years) == 0 && len(cache.Entries) > 0 {
-			years = buildYearFilters(cache.Entries)
-		}
-		options := make([]baendeLazyFilterOption, 0, len(years))
-		for _, year := range years {
-			label := strconv.Itoa(year)
-			if year == 0 {
-				label = "ohne Jahr"
-			}
-			options = append(options, baendeLazyFilterOption{
-				Value: strconv.Itoa(year),
-				Label: label,
-			})
-		}
-		return &baendeLazyFilterData{
-			Kind:        kind,
-			Title:       "Jahr",
-			Placeholder: "Jahre filtern...",
-			SpinnerID:   "baende-year-spinner",
-			Options:     options,
-		}, nil
+		return buildAdminYearLazyFilter(displayApp, "baende-year-spinner")
 	case "place":
 		placeCache, err := displayApp.EnsurePlaceOrderCache()
 		if err != nil {
 			return nil, err
 		}
 		options, _ := buildBaendePlaceOptions(displayApp, placeCache.IDs)
-		return &baendeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Ort",
 			Placeholder: "Orte filtern...",
@@ -955,7 +708,7 @@ func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*baendeLazyFilt
 			return nil, err
 		}
 		options, _ := buildBaendeSeriesOptions(displayApp, seriesCache.IDs)
-		return &baendeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Reihentitel",
 			Placeholder: "Reihentitel filtern...",
@@ -967,94 +720,10 @@ func buildBaendeLazyFilterData(ma pagemodels.IApp, kind string) (*baendeLazyFilt
 	}
 }
 
-func loadBaendeFilterData(ma pagemodels.IApp) (*baendeFilterData, error) {
-	cacheInterface, err := ma.GetBaendeCache()
-	if err != nil {
-		return nil, err
-	}
-
-	allEntries, ok := cacheInterface.GetEntries().([]*dbmodels.Entry)
-	if !ok {
-		return nil, fmt.Errorf("failed to get entries from cache")
-	}
-	usersMap, ok := cacheInterface.GetUsers().(map[string]*dbmodels.User)
-	if !ok {
-		return nil, fmt.Errorf("failed to get users from cache")
-	}
-
-	displayApp, ok := ma.(*musapp.App)
-	if !ok {
-		return nil, fmt.Errorf("unexpected app type %T", ma)
-	}
-
-	agentCache, err := displayApp.EnsureEntryAgentOrderCache()
-	if err != nil {
-		return nil, err
-	}
-	placeCache, err := displayApp.EnsurePlaceOrderCache()
-	if err != nil {
-		return nil, err
-	}
-	seriesCache, err := displayApp.EnsureSeriesOrderCache()
-	if err != nil {
-		return nil, err
-	}
-
-	agentOptions, agentLabels, err := buildBaendeAgentOptions(displayApp.Core(), displayApp, agentCache.IDs)
-	if err != nil {
-		return nil, err
-	}
-	placeOptions, placeLabels := buildBaendePlaceOptions(displayApp, placeCache.IDs)
-	seriesOptions, seriesLabels := buildBaendeSeriesOptions(displayApp, seriesCache.IDs)
-
-	return buildBaendeFilterData(allEntries, usersMap, agentOptions, placeOptions, seriesOptions, agentLabels, placeLabels, seriesLabels), nil
-}
-
-func (p *BaendePage) handleMore(engine *templating.Engine, app core.App, ma pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			return e.Redirect(303, URL_BAENDE_LOGIN)
-		}
-
-		data, err := p.buildResultData(app, ma, e, req, false, false)
-		if err != nil {
-			return engine.Response404(e, err, data)
-		}
-
-		// Add header to indicate if more results exist
-		hasMore := "false"
-		if hasMoreVal, ok := data["has_more"].(bool); ok && hasMoreVal {
-			hasMore = "true"
-		}
-		e.Response.Header().Set("X-Has-More", hasMore)
-		if nextOffsetVal, ok := data["next_offset"].(int); ok {
-			e.Response.Header().Set("X-Next-Offset", strconv.Itoa(nextOffsetVal))
-		} else {
-			e.Response.Header().Set("X-Next-Offset", "0")
-		}
-		if currentCountVal, ok := data["current_count"].(int); ok {
-			e.Response.Header().Set("X-Current-Count", strconv.Itoa(currentCountVal))
-		} else {
-			e.Response.Header().Set("X-Current-Count", "0")
-		}
-		if totalCountVal, ok := data["total_count"].(int); ok {
-			e.Response.Header().Set("X-Total-Count", strconv.Itoa(totalCountVal))
-		} else {
-			e.Response.Header().Set("X-Total-Count", "0")
-		}
-
-		return engine.Response200(e, TEMPLATE_BAENDE_MORE, data, pagemodels.LAYOUT_FRAGMENT)
-	}
-}
-
-// filterEntriesByLetter performs in-memory filtering of entries by first letter
-func filterEntriesByLetter(entries []*dbmodels.Entry, letter string) []*dbmodels.Entry {
-	letter = normalizeAdminLetter(letter)
-	var results []*dbmodels.Entry
+func filterEntries(entries []*dbmodels.Entry, keep func(*dbmodels.Entry) bool) []*dbmodels.Entry {
+	results := make([]*dbmodels.Entry, 0, len(entries))
 	for _, entry := range entries {
-		preferredTitle := entry.PreferredTitle()
-		if normalizedAdminInitial(preferredTitle) == letter {
+		if entry != nil && keep(entry) {
 			results = append(results, entry)
 		}
 	}
@@ -1065,16 +734,10 @@ func filterEntriesByIDSet(entries []*dbmodels.Entry, ids map[string]struct{}) []
 	if len(ids) == 0 {
 		return []*dbmodels.Entry{}
 	}
-	results := make([]*dbmodels.Entry, 0, min(len(entries), len(ids)))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		if _, ok := ids[entry.Id]; ok {
-			results = append(results, entry)
-		}
-	}
-	return results
+	return filterEntries(entries, func(e *dbmodels.Entry) bool {
+		_, ok := ids[e.Id]
+		return ok
+	})
 }
 
 func searchBaendeEntryIDs(app core.App, search string) (map[string]struct{}, error) {
@@ -1200,19 +863,6 @@ func parseJSONOrSingleString(raw string) []string {
 	return []string{trimmed}
 }
 
-func filterEntriesByStatus(entries []*dbmodels.Entry, status string) []*dbmodels.Entry {
-	if status == "" {
-		return entries
-	}
-	results := make([]*dbmodels.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if entry.EditState() == status {
-			results = append(results, entry)
-		}
-	}
-	return results
-}
-
 func filterEntriesByAgent(app core.App, entries []*dbmodels.Entry, agentID string) ([]*dbmodels.Entry, error) {
 	if agentID == "" {
 		return entries, nil
@@ -1221,59 +871,7 @@ func filterEntriesByAgent(app core.App, entries []*dbmodels.Entry, agentID strin
 	if err != nil {
 		return nil, err
 	}
-	return filterEntriesByRelationSet(entries, entryIDsFromAgentRelations(rels)), nil
-}
-
-func filterEntriesByRelationSet(entries []*dbmodels.Entry, allowed map[string]struct{}) []*dbmodels.Entry {
-	results := make([]*dbmodels.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		if _, ok := allowed[entry.Id]; ok {
-			results = append(results, entry)
-		}
-	}
-	return results
-}
-
-func filterEntriesByYear(entries []*dbmodels.Entry, year int) []*dbmodels.Entry {
-	results := make([]*dbmodels.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Year() == year {
-			results = append(results, entry)
-		}
-	}
-	return results
-}
-
-func filterEntriesByPlace(entries []*dbmodels.Entry, placeID string) []*dbmodels.Entry {
-	if placeID == "" {
-		return entries
-	}
-	results := make([]*dbmodels.Entry, 0, len(entries))
-	for _, entry := range entries {
-		for _, pid := range entry.Places() {
-			if pid == placeID {
-				results = append(results, entry)
-				break
-			}
-		}
-	}
-	return results
-}
-
-func filterEntriesByEditor(entries []*dbmodels.Entry, userID string) []*dbmodels.Entry {
-	if userID == "" {
-		return entries
-	}
-	results := make([]*dbmodels.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Editor() == userID {
-			results = append(results, entry)
-		}
-	}
-	return results
+	return filterEntriesByIDSet(entries, entryIDsFromRelations(rels)), nil
 }
 
 func filterEntriesBySeries(app core.App, entries []*dbmodels.Entry, seriesID string) ([]*dbmodels.Entry, error) {
@@ -1290,27 +888,26 @@ func filterEntriesBySeries(app core.App, entries []*dbmodels.Entry, seriesID str
 	if err != nil {
 		return nil, err
 	}
-	for id := range entryIDsFromSeriesRelations(rels) {
+	for id := range entryIDsFromRelations(rels) {
 		matchIDs[id] = struct{}{}
 	}
-	return filterEntriesByRelationSet(entries, matchIDs), nil
+	return filterEntriesByIDSet(entries, matchIDs), nil
 }
 
-func buildStatusFilters() []map[string]string {
-	labels := buildStatusLabelMap()
-	allowed := []string{"Unknown", "ToDo", "Review", "Seen", "Edited"}
+func buildStatusFilterList(allowed []string, labels map[string]string) []map[string]string {
 	filters := make([]map[string]string, 0, len(allowed))
 	for _, val := range allowed {
 		label := val
 		if mapped, ok := labels[val]; ok {
 			label = mapped
 		}
-		filters = append(filters, map[string]string{
-			"value": val,
-			"label": label,
-		})
+		filters = append(filters, map[string]string{"value": val, "label": label})
 	}
 	return filters
+}
+
+func buildStatusFilters() []map[string]string {
+	return buildStatusFilterList([]string{"Unknown", "ToDo", "Review", "Seen", "Edited"}, buildStatusLabelMap())
 }
 
 func buildStatusLabelMap() map[string]string {
@@ -1324,20 +921,7 @@ func buildStatusLabelMap() map[string]string {
 }
 
 func buildNonEntryStatusFilters() []map[string]string {
-	labels := buildNonEntryStatusLabelMap()
-	allowed := []string{"Unknown", "ToDo", "Review", "Edited"}
-	filters := make([]map[string]string, 0, len(allowed))
-	for _, val := range allowed {
-		label := val
-		if mapped, ok := labels[val]; ok {
-			label = mapped
-		}
-		filters = append(filters, map[string]string{
-			"value": val,
-			"label": label,
-		})
-	}
-	return filters
+	return buildStatusFilterList([]string{"Unknown", "ToDo", "Review", "Edited"}, buildNonEntryStatusLabelMap())
 }
 
 func buildNonEntryStatusLabelMap() map[string]string {
@@ -1349,33 +933,23 @@ func buildNonEntryStatusLabelMap() map[string]string {
 	}
 }
 
-func buildUserFilters(usersMap map[string]*dbmodels.User) []baendeLazyFilterOption {
+func buildUserFilters(usersMap map[string]*dbmodels.User) []adminLazyFilterOption {
 	users := make([]*dbmodels.User, 0, len(usersMap))
 	for _, user := range usersMap {
 		users = append(users, user)
 	}
 	dbmodels.Sort_Users_Name(users)
-	options := make([]baendeLazyFilterOption, 0, len(users))
+	options := make([]adminLazyFilterOption, 0, len(users))
 	for _, user := range users {
 		if user == nil {
 			continue
 		}
-		options = append(options, baendeLazyFilterOption{
+		options = append(options, adminLazyFilterOption{
 			Value: user.Id,
 			Label: user.Name(),
 		})
 	}
 	return options
-}
-
-func buildUserLabelMap(usersMap map[string]*dbmodels.User) map[string]string {
-	labels := make(map[string]string, len(usersMap))
-	for id, user := range usersMap {
-		if user != nil {
-			labels[id] = user.Name()
-		}
-	}
-	return labels
 }
 
 func buildYearFilters(entries []*dbmodels.Entry) []int {
@@ -1389,22 +963,6 @@ func buildYearFilters(entries []*dbmodels.Entry) []int {
 	}
 	slices.Sort(years)
 	return years
-}
-
-func buildYearLabelMap(entries []*dbmodels.Entry) map[string]string {
-	labels := map[string]string{}
-	for _, entry := range entries {
-		year := entry.Year()
-		if _, ok := labels[strconv.Itoa(year)]; ok {
-			continue
-		}
-		if year == 0 {
-			labels[strconv.Itoa(year)] = "ohne Jahr"
-		} else {
-			labels[strconv.Itoa(year)] = strconv.Itoa(year)
-		}
-	}
-	return labels
 }
 
 func buildBaendeSeriesLinksDisplayMap(entries []*dbmodels.Entry, entrySeriesMap map[string][]*dbmodels.REntriesSeries, displayApp *musapp.App) map[string][]*BaendeSeriesLink {
@@ -1445,212 +1003,55 @@ func buildBaendeSeriesLinksDisplayMap(entries []*dbmodels.Entry, entrySeriesMap 
 	return linksMap
 }
 
-func buildBaendePlaceLabelsMap(entries []*dbmodels.Entry, placesMap map[string]*dbmodels.Place) map[string][]string {
+func buildBaendeLabelsDisplayMap(entries []*dbmodels.Entry, collect func(*dbmodels.Entry, func(id, name string))) map[string][]string {
 	labelsByEntry := make(map[string][]string, len(entries))
+	collator := collate.New(language.German)
 	for _, entry := range entries {
 		if entry == nil {
 			continue
 		}
-		labelsByEntry[entry.Id] = collectBaendePlaceLabels(entry, placesMap)
+		var labels []string
+		seen := map[string]struct{}{}
+		collect(entry, func(id, name string) {
+			if strings.TrimSpace(name) == "" {
+				return
+			}
+			if _, ok := seen[id]; ok {
+				return
+			}
+			seen[id] = struct{}{}
+			labels = append(labels, name)
+		})
+		if len(labels) > 1 {
+			slices.SortFunc(labels, collator.CompareString)
+		}
+		labelsByEntry[entry.Id] = labels
 	}
 	return labelsByEntry
 }
 
 func buildBaendePlaceLabelsDisplayMap(entries []*dbmodels.Entry, displayApp *musapp.App) map[string][]string {
-	labelsByEntry := make(map[string][]string, len(entries))
-	collator := collate.New(language.German)
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		labels := make([]string, 0, len(entry.Places()))
-		seen := make(map[string]struct{}, len(entry.Places()))
+	return buildBaendeLabelsDisplayMap(entries, func(entry *dbmodels.Entry, add func(id, name string)) {
 		for _, placeID := range entry.Places() {
-			if placeID == "" {
-				continue
+			if placeID != "" {
+				if d := displayApp.GetPlaceDisplay(placeID); d != nil {
+					add(d.ID, d.Name)
+				}
 			}
-			display := displayApp.GetPlaceDisplay(placeID)
-			if display == nil || strings.TrimSpace(display.Name) == "" {
-				continue
-			}
-			if _, ok := seen[display.ID]; ok {
-				continue
-			}
-			seen[display.ID] = struct{}{}
-			labels = append(labels, display.Name)
 		}
-		if len(labels) > 1 {
-			slices.SortFunc(labels, func(a, b string) int {
-				return collator.CompareString(a, b)
-			})
-		}
-		labelsByEntry[entry.Id] = labels
-	}
-	return labelsByEntry
-}
-
-func buildBaendePlaceLinksMap(entries []*dbmodels.Entry, placesMap map[string]*dbmodels.Place) map[string][]*BaendeRelationLink {
-	linksByEntry := make(map[string][]*BaendeRelationLink, len(entries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		linksByEntry[entry.Id] = collectBaendePlaceLinks(entry, placesMap)
-	}
-	return linksByEntry
-}
-
-func collectBaendePlaceLabels(entry *dbmodels.Entry, placesMap map[string]*dbmodels.Place) []string {
-	if entry == nil {
-		return nil
-	}
-	labels := make([]string, 0, len(entry.Places()))
-	seen := make(map[string]struct{}, len(entry.Places()))
-	for _, placeID := range entry.Places() {
-		if placeID == "" {
-			continue
-		}
-		place := placesMap[placeID]
-		if place == nil || place.Name() == "" {
-			continue
-		}
-		label := place.Name()
-		if _, ok := seen[label]; ok {
-			continue
-		}
-		seen[label] = struct{}{}
-		labels = append(labels, label)
-	}
-	sortGermanStrings(labels)
-	return labels
-}
-
-func collectBaendePlaceLinks(entry *dbmodels.Entry, placesMap map[string]*dbmodels.Place) []*BaendeRelationLink {
-	if entry == nil {
-		return nil
-	}
-	links := make([]*BaendeRelationLink, 0, len(entry.Places()))
-	seen := make(map[string]struct{}, len(entry.Places()))
-	for _, placeID := range entry.Places() {
-		if placeID == "" {
-			continue
-		}
-		place := placesMap[placeID]
-		if place == nil || place.Name() == "" {
-			continue
-		}
-		if _, ok := seen[place.Id]; ok {
-			continue
-		}
-		seen[place.Id] = struct{}{}
-		links = append(links, &BaendeRelationLink{
-			ID:    place.Id,
-			Label: place.Name(),
-		})
-	}
-	sortBaendeRelationLinks(links)
-	return links
-}
-
-func buildBaendeAgentLabelsMap(entries []*dbmodels.Entry, entryAgentsMap map[string][]*dbmodels.REntriesAgents, agentsMap map[string]*dbmodels.Agent) map[string][]string {
-	labelsByEntry := make(map[string][]string, len(entries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		labelsByEntry[entry.Id] = collectBaendeAgentLabels(entryAgentsMap[entry.Id], agentsMap)
-	}
-	return labelsByEntry
+	})
 }
 
 func buildBaendeAgentLabelsDisplayMap(entries []*dbmodels.Entry, entryAgentsMap map[string][]*dbmodels.REntriesAgents, displayApp *musapp.App) map[string][]string {
-	labelsByEntry := make(map[string][]string, len(entries))
-	collator := collate.New(language.German)
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		labels := make([]string, 0, len(entryAgentsMap[entry.Id]))
-		seen := make(map[string]struct{}, len(entryAgentsMap[entry.Id]))
+	return buildBaendeLabelsDisplayMap(entries, func(entry *dbmodels.Entry, add func(id, name string)) {
 		for _, rel := range entryAgentsMap[entry.Id] {
-			if rel == nil {
-				continue
+			if rel != nil {
+				if d := displayApp.GetAgentDisplay(rel.Agent()); d != nil {
+					add(d.ID, d.Name)
+				}
 			}
-			display := displayApp.GetAgentDisplay(rel.Agent())
-			if display == nil || strings.TrimSpace(display.Name) == "" {
-				continue
-			}
-			if _, ok := seen[display.ID]; ok {
-				continue
-			}
-			seen[display.ID] = struct{}{}
-			labels = append(labels, display.Name)
 		}
-		if len(labels) > 1 {
-			slices.SortFunc(labels, func(a, b string) int {
-				return collator.CompareString(a, b)
-			})
-		}
-		labelsByEntry[entry.Id] = labels
-	}
-	return labelsByEntry
-}
-
-func buildBaendeAgentLinksMap(entries []*dbmodels.Entry, entryAgentsMap map[string][]*dbmodels.REntriesAgents, agentsMap map[string]*dbmodels.Agent) map[string][]*BaendeRelationLink {
-	linksByEntry := make(map[string][]*BaendeRelationLink, len(entries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		linksByEntry[entry.Id] = collectBaendeAgentLinks(entryAgentsMap[entry.Id], agentsMap)
-	}
-	return linksByEntry
-}
-
-func collectBaendeAgentLabels(rels []*dbmodels.REntriesAgents, agentsMap map[string]*dbmodels.Agent) []string {
-	labels := make([]string, 0, len(rels))
-	seen := make(map[string]struct{}, len(rels))
-	for _, rel := range rels {
-		if rel == nil {
-			continue
-		}
-		agent := agentsMap[rel.Agent()]
-		if agent == nil || agent.Name() == "" {
-			continue
-		}
-		label := agent.Name()
-		if _, ok := seen[label]; ok {
-			continue
-		}
-		seen[label] = struct{}{}
-		labels = append(labels, label)
-	}
-	sortGermanStrings(labels)
-	return labels
-}
-
-func collectBaendeAgentLinks(rels []*dbmodels.REntriesAgents, agentsMap map[string]*dbmodels.Agent) []*BaendeRelationLink {
-	links := make([]*BaendeRelationLink, 0, len(rels))
-	seen := make(map[string]struct{}, len(rels))
-	for _, rel := range rels {
-		if rel == nil {
-			continue
-		}
-		agent := agentsMap[rel.Agent()]
-		if agent == nil || agent.Name() == "" {
-			continue
-		}
-		if _, ok := seen[agent.Id]; ok {
-			continue
-		}
-		seen[agent.Id] = struct{}{}
-		links = append(links, &BaendeRelationLink{
-			ID:    agent.Id,
-			Label: agent.Name(),
-		})
-	}
-	sortBaendeRelationLinks(links)
-	return links
+	})
 }
 
 func sortBaendeEntriesByLabels(entries []*dbmodels.Entry, labelsByEntry map[string][]string) {
@@ -1705,18 +1106,4 @@ func baendeSortTitle(entry *dbmodels.Entry) string {
 		return title
 	}
 	return entry.MusenalmIDString()
-}
-
-func sortGermanStrings(values []string) {
-	collator := collate.New(language.German)
-	slices.SortFunc(values, func(a, b string) int {
-		return collator.CompareString(a, b)
-	})
-}
-
-func sortBaendeRelationLinks(links []*BaendeRelationLink) {
-	collator := collate.New(language.German)
-	slices.SortFunc(links, func(a, b *BaendeRelationLink) int {
-		return collator.CompareString(a.Label, b.Label)
-	})
 }

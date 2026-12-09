@@ -200,15 +200,7 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 		pages = PagesArray(hits, DEFAULT_PAGESIZE_BAENDE)
 	}
 
-	pageCount := len(pages) - 1
-	if pageCount > 0 {
-		if params.Page < 1 || params.Page > pageCount {
-			params.Page = 1
-		}
-		hits = hits[pages[params.Page-1]:pages[params.Page]]
-	} else {
-		hits = []string{}
-	}
+	hits = sliceHitsPage(hits, pages, params.Page)
 
 	return &SearchResultBaende{
 		Queries:                queries,
@@ -303,23 +295,4 @@ func filterEntriesAgentMap(app core.App, m map[string][]*dbmodels.REntriesAgents
 		m[eid] = filtered
 	}
 	return m
-}
-
-func Agents_Entries_IDs(app core.App, ids []any) ([]*dbmodels.Agent, []*dbmodels.REntriesAgents, error) {
-	relations, err := dbmodels.REntriesAgents_Entries(app, ids)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	agentids := []any{}
-	for _, r := range relations {
-		agentids = append(agentids, r.Agent())
-	}
-
-	agents, err := dbmodels.Agents_IDs(app, agentids)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return agents, relations, nil
 }

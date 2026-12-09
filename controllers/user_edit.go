@@ -117,85 +117,55 @@ func (p *UserEditPage) InvalidDataResponse(engine *templating.Engine, e *core.Re
 }
 
 func (p *UserEditPage) POSTDeactivate(engine *templating.Engine, app core.App) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		data := make(map[string]any)
-		err := p.getData(app, data, e)
-		req := templating.NewRequest(e)
-		if err != nil {
-			return engine.Response500(e, err, data)
-		}
-
-		formdata := struct {
-			CSRF string `form:"csrf_token"`
-		}{}
-
-		user := data["db_user"].(*dbmodels.User)
-
-		if err := e.BindBody(&formdata); err != nil {
-			return p.InvalidDataResponse(engine, e, "Formulardaten ungültig.", user.Fixed())
-		}
-
-		if err := req.CheckCSRF(formdata.CSRF); err != nil {
-			return p.InvalidDataResponse(engine, e, err.Error(), user.Fixed())
-		}
-
-		if formdata.CSRF != req.Session().Token {
-			return p.InvalidDataResponse(engine, e, "CSRF-Token ungültig", user.Fixed())
-		}
-
-		user.SetDeactivated(true)
-
-		if err := app.Save(user); err != nil {
-			return p.InvalidDataResponse(engine, e, "Konnte Nutzer nicht deaktivieren: "+err.Error(), user.Fixed())
-		}
-
-		DeleteSessionsForUser(app, user.Id)
-
-		if req.User() != nil && req.User().Id == user.Id {
-			return e.Redirect(303, URL_USER_LOGIN)
-		}
-
-		fu := user.Fixed()
-		data["user"] = &fu
-		data["success"] = "Nutzer " + fu.Name + "(" + fu.Email + ") wurde deaktiviert."
-
-		e.Response.Header().Add("HX-Push-Url", "false")
-		return engine.Response200(e, p.Template, data, p.Layout)
-	}
+	return p.postSetDeactivated(engine, app, true)
 }
 
 func (p *UserEditPage) POSTActivate(engine *templating.Engine, app core.App) HandleFunc {
+	return p.postSetDeactivated(engine, app, false)
+}
+
+func (p *UserEditPage) postSetDeactivated(engine *templating.Engine, app core.App, deactivated bool) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		data := make(map[string]any)
 		req := templating.NewRequest(e)
-		err := p.getData(app, data, e)
-		if err != nil {
+		if err := p.getData(app, data, e); err != nil {
 			return engine.Response500(e, err, data)
 		}
 
 		user := data["db_user"].(*dbmodels.User)
-
-		formdata := struct {
+		var formdata struct {
 			CSRF string `form:"csrf_token"`
-		}{}
-
+		}
 		if err := e.BindBody(&formdata); err != nil {
 			return p.InvalidDataResponse(engine, e, "Formulardaten ungültig.", user.Fixed())
 		}
-
 		if err := req.CheckCSRF(formdata.CSRF); err != nil {
 			return p.InvalidDataResponse(engine, e, err.Error(), user.Fixed())
 		}
 
-		user.SetDeactivated(false)
-
+		user.SetDeactivated(deactivated)
 		if err := app.Save(user); err != nil {
-			return p.InvalidDataResponse(engine, e, "Konnte Nutzer nicht aktivieren: "+err.Error(), user.Fixed())
+			verb := "aktivieren"
+			if deactivated {
+				verb = "deaktivieren"
+			}
+			return p.InvalidDataResponse(engine, e, "Konnte Nutzer nicht "+verb+": "+err.Error(), user.Fixed())
+		}
+
+		if deactivated {
+			DeleteSessionsForUser(app, user.Id)
+			if req.User() != nil && req.User().Id == user.Id {
+				return e.Redirect(303, URL_USER_LOGIN)
+			}
 		}
 
 		fu := user.Fixed()
 		data["user"] = &fu
-		data["success"] = "Nutzer " + fu.Name + "(" + fu.Email + ") wurde aktiviert."
+		action := "aktiviert"
+		if deactivated {
+			action = "deaktiviert"
+		}
+		data["success"] = "Nutzer " + fu.Name + "(" + fu.Email + ") wurde " + action + "."
 
 		e.Response.Header().Add("HX-Push-Url", "false")
 		return engine.Response200(e, p.Template, data, p.Layout)

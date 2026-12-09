@@ -4,10 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	musenalmapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/canonical"
@@ -18,43 +16,68 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func init() {
-	pep := &PersonEditPage{
+	musenalmapp.Register(&PersonEditPage{
 		StaticPage: pagemodels.StaticPage{
 			Name:     pagemodels.P_PERSON_EDIT_NAME,
 			URL:      URL_PERSON_EDIT,
 			Template: TEMPLATE_PERSON_EDIT,
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
-	}
-	musenalmapp.Register(pep)
+	})
 }
 
 type PersonEditPage struct {
 	pagemodels.StaticPage
 }
 
-func (p *PersonEditPage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
-	app := ia.Core()
+func (p *PersonEditPage) Setup(r *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
+	coreApp := ia.Core()
 	store := ia.GetCanonicalStore()
 	musenalmApp, ok := ia.(*musenalmapp.App)
 	if !ok {
 		return fmt.Errorf("unexpected app implementation %T", ia)
 	}
-	rg := router.Group(URL_PERSON_EDIT_BASE)
-	rg.BindFunc(middleware.IsAdminOrEditor())
-	rg.GET(URL_PERSON_EDIT, p.GET(engine, app))
-	rg.GET(URL_PERSON_EDIT_SLASH, p.GET(engine, app))
-	rg.POST(URL_PERSON_EDIT, p.POST(engine, app, ia, store))
-	rg.POST(URL_PERSON_EDIT_SLASH, p.POST(engine, app, ia, store))
-	rg.POST(URL_PERSON_STATUS, p.POSTStatus(app, ia, store))
-	rg.POST(URL_PERSON_REFRESH, p.POSTRefreshLinkedData(app, ia))
-	rg.POST(URL_PERSON_DELETE, p.POSTDelete(engine, app, ia, store))
 
-	lookup := router.Group(URL_PERSON_GND_LOOKUP)
-	lookup.BindFunc(middleware.Authenticated(app))
+	rg := r.Group(URL_PERSON_EDIT_BASE)
+	rg.BindFunc(middleware.IsAdminOrEditor())
+	rg.GET(URL_PERSON_EDIT, p.GET(engine, coreApp))
+	rg.GET(URL_PERSON_EDIT_SLASH, p.GET(engine, coreApp))
+	rg.POST(URL_PERSON_EDIT, p.POST(engine, coreApp, ia, store))
+	rg.POST(URL_PERSON_EDIT_SLASH, p.POST(engine, coreApp, ia, store))
+	rg.POST(URL_PERSON_STATUS, postStatusHandler(coreApp, ia, statusHandlerSpec[*dbmodels.Agent]{
+		EntityName:  "agent",
+		LogIDField:  "agent_id",
+		NotFoundMsg: "Person wurde nicht gefunden.",
+		Load:        dbmodels.Agents_ID,
+		IDOf:        func(a *dbmodels.Agent) string { return a.Id },
+		StateOf:     func(a *dbmodels.Agent) string { return a.EditState() },
+		UpdatedOf:   func(a *dbmodels.Agent) types.DateTime { return a.Updated() },
+		Update:      store.UpdateAgentStatus,
+	}))
+	rg.POST(URL_PERSON_REFRESH, p.POSTRefreshLinkedData(coreApp, ia))
+	rg.POST(URL_PERSON_DELETE, postDeleteHandler(coreApp, ia, deleteHandlerSpec[*dbmodels.Agent]{
+		EntityName:  "agent",
+		LogIDField:  "agent_id",
+		NotFoundMsg: "Person wurde nicht gefunden.",
+		RedirectURL: URL_PERSONEN_REDIRECT,
+		Load:        dbmodels.Agents_ID,
+		IDOf:        func(a *dbmodels.Agent) string { return a.Id },
+		Delete: func(tx core.App, a *dbmodels.Agent, effects *canonical.MutationEffects) error {
+			return store.DeleteAgent(tx, a, canonical.DeleteOptions{}, effects)
+		},
+	}))
+
+	newGroup := r.Group(URL_PERSONEN_NEW)
+	newGroup.BindFunc(middleware.IsAdminOrEditor())
+	newGroup.GET("", p.GETNew(engine, coreApp))
+	newGroup.POST("", p.POSTNew(engine, coreApp, ia, store))
+
+	lookup := r.Group(URL_PERSON_GND_LOOKUP)
+	lookup.BindFunc(middleware.Authenticated(coreApp))
 	lookup.BindFunc(middleware.IsAdmin())
 	lookup.GET("", p.GETGNDLookup(musenalmApp))
 	return nil
@@ -81,23 +104,14 @@ func NewPersonEditResult(app core.App, id string) (*PersonEditResult, error) {
 		return nil, err
 	}
 
-	var user *dbmodels.User
-	if agent.Editor() != "" {
-		u, err := dbmodels.Users_ID(app, agent.Editor())
-		if err == nil {
-			user = u
-		} else {
-			app.Logger().Error("Failed to load user for agent editor", "agent", agent.Id, "error", err)
-		}
-	}
-
-	prev, next, err := agentNeighbors(app, agent.Id)
+	prev, next, prevMusenalm, nextMusenalm, err := tableDualNeighbors(
+		app, dbmodels.AGENTS_TABLE, dbmodels.Sort_Agents_Name,
+		func(a *dbmodels.Agent) int { return a.MusenalmID() },
+		func(a *dbmodels.Agent) string { return a.Id },
+		agent.Id,
+	)
 	if err != nil {
 		app.Logger().Error("Failed to load agent neighbors", "agent", agent.Id, "error", err)
-	}
-	prevMusenalm, nextMusenalm, err := agentMusenalmNeighbors(app, agent.Id)
-	if err != nil {
-		app.Logger().Error("Failed to load agent Musenalm neighbors", "agent", agent.Id, "error", err)
 	}
 
 	entries, entryTypes, err := agentEntries(app, agent.Id)
@@ -118,7 +132,7 @@ func NewPersonEditResult(app core.App, id string) (*PersonEditResult, error) {
 
 	return &PersonEditResult{
 		Agent:          agent,
-		User:           user,
+		User:           loadEditorUser(app, agent.Editor(), "agent", agent.Id),
 		CanRefreshData: gndprovider.IsGNDURI(agent.URI()),
 		Prev:           prev,
 		Next:           next,
@@ -134,109 +148,52 @@ func NewPersonEditResult(app core.App, id string) (*PersonEditResult, error) {
 
 func (p *PersonEditPage) GET(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		data := make(map[string]any)
-		result, err := NewPersonEditResult(app, id)
+		result, err := NewPersonEditResult(app, e.Request.PathValue("id"))
 		if err != nil {
-			return engine.Response404(e, err, data)
+			return engine.Response404(e, err, map[string]any{})
 		}
-		data["result"] = result
-
-		req := templating.NewRequest(e)
-		data["csrf_token"] = req.Session().Token
-		data["cancel_url"] = cancelURLFromHeader(e)
-
-		if msg := popFlashSuccess(e); msg != "" {
-			data["success"] = msg
-		}
-
-		return engine.Response200(e, p.Template, data, p.Layout)
+		return renderEditPage(engine, e, p.Template, p.Layout, result, "", false)
 	}
+}
+
+func (p *PersonEditPage) GETNew(engine *templating.Engine, app core.App) HandleFunc {
+	return func(e *core.RequestEvent) error {
+		return p.renderNew(engine, app, e, "")
+	}
+}
+
+func (p *PersonEditPage) renderNew(engine *templating.Engine, app core.App, e *core.RequestEvent, errMsg string) error {
+	collection, err := app.FindCollectionByNameOrId(dbmodels.AGENTS_TABLE)
+	if err != nil {
+		return engine.Response500(e, err, map[string]any{})
+	}
+	agent := dbmodels.NewAgent(core.NewRecord(collection))
+	agent.SetEditState("Unknown")
+	return renderEditPage(engine, e, p.Template, p.Layout, &PersonEditResult{
+		Agent:          agent,
+		Entries:        []*dbmodels.Entry{},
+		EntryTypes:     map[string][]string{},
+		Contents:       []*dbmodels.Content{},
+		ContentEntries: map[string]*dbmodels.Entry{},
+		ContentTypes:   map[string][]string{},
+	}, errMsg, true)
 }
 
 func (p *PersonEditPage) renderError(engine *templating.Engine, app core.App, e *core.RequestEvent, message string, formdata *personEditForm) error {
-	id := e.Request.PathValue("id")
-	data := make(map[string]any)
-	result, err := NewPersonEditResult(app, id)
+	result, err := NewPersonEditResult(app, e.Request.PathValue("id"))
 	if err != nil {
-		return engine.Response404(e, err, data)
+		return engine.Response404(e, err, map[string]any{})
 	}
-	if formdata != nil && result != nil && result.Agent != nil {
-		name := strings.TrimSpace(formdata.Name)
-		status := strings.TrimSpace(formdata.Status)
-		applyPersonForm(result.Agent, *formdata, name, status, nil)
+	if formdata != nil && result.Agent != nil {
+		formdata.applyTo(result.Agent)
 	}
-	data["result"] = result
-	data["error"] = message
-
-	req := templating.NewRequest(e)
-	data["csrf_token"] = req.Session().Token
-	data["cancel_url"] = cancelURLFromHeader(e)
-
-	return engine.Response200(e, p.Template, data, p.Layout)
-}
-
-func agentNeighbors(app core.App, currentID string) (*dbmodels.Agent, *dbmodels.Agent, error) {
-	agents := []*dbmodels.Agent{}
-	if err := app.RecordQuery(dbmodels.AGENTS_TABLE).All(&agents); err != nil {
-		return nil, nil, err
-	}
-	if len(agents) == 0 {
-		return nil, nil, nil
-	}
-	dbmodels.Sort_Agents_Name(agents)
-	for index, item := range agents {
-		if item.Id != currentID {
-			continue
-		}
-		var prev *dbmodels.Agent
-		var next *dbmodels.Agent
-		if index > 0 {
-			prev = agents[index-1]
-		}
-		if index+1 < len(agents) {
-			next = agents[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
-}
-
-func agentMusenalmNeighbors(app core.App, currentID string) (*dbmodels.Agent, *dbmodels.Agent, error) {
-	agents := []*dbmodels.Agent{}
-	if err := app.RecordQuery(dbmodels.AGENTS_TABLE).All(&agents); err != nil {
-		return nil, nil, err
-	}
-	if len(agents) == 0 {
-		return nil, nil, nil
-	}
-	sort.Slice(agents, func(i, j int) bool {
-		return agents[i].MusenalmID() < agents[j].MusenalmID()
-	})
-	for index, item := range agents {
-		if item.Id != currentID {
-			continue
-		}
-		var prev *dbmodels.Agent
-		var next *dbmodels.Agent
-		if index > 0 {
-			prev = agents[index-1]
-		}
-		if index+1 < len(agents) {
-			next = agents[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
+	return renderEditPage(engine, e, p.Template, p.Layout, result, message, false)
 }
 
 func agentEntries(app core.App, agentID string) ([]*dbmodels.Entry, map[string][]string, error) {
 	relations, err := dbmodels.REntriesAgents_Agent(app, agentID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(relations) == 0 {
-		return []*dbmodels.Entry{}, map[string][]string{}, nil
+	if err != nil || len(relations) == 0 {
+		return []*dbmodels.Entry{}, map[string][]string{}, err
 	}
 	entryIds := make([]any, 0, len(relations))
 	typeMap := make(map[string][]string)
@@ -253,11 +210,8 @@ func agentEntries(app core.App, agentID string) ([]*dbmodels.Entry, map[string][
 
 func agentContentsDetails(app core.App, agentID string) ([]*dbmodels.Content, map[string]*dbmodels.Entry, map[string][]string, error) {
 	relations, err := dbmodels.RContentsAgents_Agent(app, agentID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if len(relations) == 0 {
-		return []*dbmodels.Content{}, map[string]*dbmodels.Entry{}, map[string][]string{}, nil
+	if err != nil || len(relations) == 0 {
+		return []*dbmodels.Content{}, map[string]*dbmodels.Entry{}, map[string][]string{}, err
 	}
 
 	contentIDs := make([]any, 0, len(relations))
@@ -272,11 +226,10 @@ func agentContentsDetails(app core.App, agentID string) ([]*dbmodels.Content, ma
 		return nil, nil, nil, err
 	}
 
-	entryIDs := []any{}
+	entryIDs := make([]any, 0, len(contents))
 	for _, content := range contents {
 		entryIDs = append(entryIDs, content.Entry())
 	}
-
 	entries, err := dbmodels.Entries_IDs(app, entryIDs)
 	if err != nil {
 		return contents, map[string]*dbmodels.Entry{}, typeMap, nil
@@ -286,7 +239,6 @@ func agentContentsDetails(app core.App, agentID string) ([]*dbmodels.Content, ma
 	for _, entry := range entries {
 		entryMap[entry.Id] = entry
 	}
-
 	return contents, entryMap, typeMap, nil
 }
 
@@ -306,30 +258,35 @@ type personEditForm struct {
 	Comment          string `form:"edit_comment"`
 }
 
-type personDeletePayload struct {
-	CSRFToken string `json:"csrf_token"`
-}
-
-type personRefreshLinkedDataPayload struct {
-	CSRFToken string `json:"csrf_token"`
-}
-
-func applyPersonForm(agent *dbmodels.Agent, formdata personEditForm, name string, status string, user *dbmodels.FixedUser) {
-	agent.SetName(name)
-	agent.SetPseudonyms(strings.TrimSpace(formdata.Pseudonyms))
-	agent.SetBiographicalData(strings.TrimSpace(formdata.BiographicalData))
-	agent.SetProfession(strings.TrimSpace(formdata.Profession))
-	agent.SetReferences(strings.TrimSpace(formdata.References))
-	agent.SetAnnotation(strings.TrimSpace(formdata.Annotation))
-	agent.SetURI(strings.TrimSpace(formdata.URI))
-	agent.SetCorporateBody(formdata.CorporateBody)
-	agent.SetFictional(formdata.Fictional)
-	agent.SetEditState(status)
-	agent.SetComment(strings.TrimSpace(formdata.Comment))
-	if user != nil && !user.IsSuperuser {
-		editorID := user.Id
-		agent.SetEditor(editorID)
+func (f personEditForm) toInput(editorID string) canonical.AgentInput {
+	return canonical.AgentInput{
+		Name:             f.Name,
+		Pseudonyms:       f.Pseudonyms,
+		BiographicalData: f.BiographicalData,
+		Profession:       f.Profession,
+		References:       f.References,
+		Annotation:       f.Annotation,
+		URI:              gndprovider.NormalizeURI(strings.TrimSpace(f.URI)),
+		CorporateBody:    f.CorporateBody,
+		Fictional:        f.Fictional,
+		Status:           f.Status,
+		Comment:          f.Comment,
+		EditorID:         editorID,
 	}
+}
+
+func (f personEditForm) applyTo(agent *dbmodels.Agent) {
+	agent.SetName(strings.TrimSpace(f.Name))
+	agent.SetPseudonyms(strings.TrimSpace(f.Pseudonyms))
+	agent.SetBiographicalData(strings.TrimSpace(f.BiographicalData))
+	agent.SetProfession(strings.TrimSpace(f.Profession))
+	agent.SetReferences(strings.TrimSpace(f.References))
+	agent.SetAnnotation(strings.TrimSpace(f.Annotation))
+	agent.SetURI(strings.TrimSpace(f.URI))
+	agent.SetCorporateBody(f.CorporateBody)
+	agent.SetFictional(f.Fictional)
+	agent.SetEditState(strings.TrimSpace(f.Status))
+	agent.SetComment(strings.TrimSpace(f.Comment))
 }
 
 func (p *PersonEditPage) POST(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
@@ -337,11 +294,10 @@ func (p *PersonEditPage) POST(engine *templating.Engine, app core.App, ia pagemo
 		id := e.Request.PathValue("id")
 		req := templating.NewRequest(e)
 
-		formdata := personEditForm{}
+		var formdata personEditForm
 		if err := e.BindBody(&formdata); err != nil {
 			return p.renderError(engine, app, e, "Formulardaten ungültig.", nil)
 		}
-
 		if err := req.CheckCSRF(formdata.CSRFToken); err != nil {
 			return p.renderError(engine, app, e, err.Error(), &formdata)
 		}
@@ -352,21 +308,7 @@ func (p *PersonEditPage) POST(engine *templating.Engine, app core.App, ia pagemo
 		}
 
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			editorID := req.EditorUserID()
-			return store.UpdateAgent(tx, agent, canonical.AgentInput{
-				Name:             formdata.Name,
-				Pseudonyms:       formdata.Pseudonyms,
-				BiographicalData: formdata.BiographicalData,
-				Profession:       formdata.Profession,
-				References:       formdata.References,
-				Annotation:       formdata.Annotation,
-				URI:              gndprovider.NormalizeURI(strings.TrimSpace(formdata.URI)),
-				CorporateBody:    formdata.CorporateBody,
-				Fictional:        formdata.Fictional,
-				Status:           formdata.Status,
-				Comment:          formdata.Comment,
-				EditorID:         editorID,
-			}, effects)
+			return store.UpdateAgent(tx, agent, formdata.toInput(req.EditorUserID()), effects)
 		}); err != nil {
 			app.Logger().Error("Failed to save agent", "agent_id", agent.Id, "error", err)
 			return p.renderError(engine, app, e, canonicalErrorMessage(err, "Speichern fehlgeschlagen."), &formdata)
@@ -377,77 +319,56 @@ func (p *PersonEditPage) POST(engine *templating.Engine, app core.App, ia pagemo
 		}
 
 		if strings.TrimSpace(formdata.SaveAction) == "view" {
-			redirect := fmt.Sprintf(URL_PERSON_VIEW_FORMAT, strconv.Itoa(agent.MusenalmID()))
-			return e.Redirect(http.StatusSeeOther, redirect)
+			return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_PERSON_VIEW_FORMAT, strconv.Itoa(agent.MusenalmID())))
 		}
 		setFlashSuccess(e, "Änderungen gespeichert.")
-		redirect := fmt.Sprintf(URL_PERSON_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_PERSON_EDIT_FORMAT, id))
 	}
 }
 
-func (p *PersonEditPage) POSTStatus(app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
+func (p *PersonEditPage) POSTNew(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
 		req := templating.NewRequest(e)
 
-		payload := statusUpdatePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
+		var formdata personEditForm
+		if err := e.BindBody(&formdata); err != nil {
+			return p.renderNew(engine, app, e, "Formulardaten ungültig.")
 		}
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		if err := req.CheckCSRF(formdata.CSRFToken); err != nil {
+			return p.renderNew(engine, app, e, err.Error())
 		}
 
-		agent, err := dbmodels.Agents_ID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Person wurde nicht gefunden.",
-			})
-		}
-
+		var createdAgent *dbmodels.Agent
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.UpdateAgentStatus(tx, agent, payload.Status, req.EditorUserID(), effects)
+			agent, err := store.CreateAgent(tx, formdata.toInput(req.EditorUserID()), effects)
+			if err != nil {
+				return err
+			}
+			createdAgent = agent
+			return nil
 		}); err != nil {
-			app.Logger().Error("Failed to update agent status", "agent_id", agent.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Status konnte nicht gespeichert werden."),
-			})
+			app.Logger().Error("Failed to create agent", "error", err)
+			return p.renderNew(engine, app, e, canonicalErrorMessage(err, "Speichern fehlgeschlagen."))
+		}
+		if createdAgent == nil {
+			return p.renderNew(engine, app, e, "Speichern fehlgeschlagen.")
 		}
 
-		freshAgent, freshErr := dbmodels.Agents_ID(app, id)
-		if freshErr == nil && freshAgent != nil {
-			agent = freshAgent
+		if musenalmApp, ok := ia.(*musenalmapp.App); ok {
+			musenalmApp.ScheduleAgentGNDRefresh(createdAgent.Id)
 		}
 
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":     true,
-			"status":      agent.EditState(),
-			"last_edited": agent.Updated().Time().Format(time.RFC3339Nano),
-		})
+		setFlashSuccess(e, "Person erstellt.")
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_PERSON_EDIT_FORMAT, createdAgent.Id))
 	}
 }
 
 func (p *PersonEditPage) POSTRefreshLinkedData(app core.App, ia pagemodels.IApp) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := personRefreshLinkedDataPayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		_, payload, respErr := bindJSONWithCSRF(e, func(p *csrfPayload) string { return p.CSRFToken })
+		if payload == nil {
+			return respErr
 		}
 
 		musenalmApp, ok := ia.(*musenalmapp.App)
@@ -460,33 +381,23 @@ func (p *PersonEditPage) POSTRefreshLinkedData(app core.App, ia pagemodels.IApp)
 
 		agent, err := dbmodels.Agents_ID(app, id)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Person wurde nicht gefunden.",
-			})
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "Person wurde nicht gefunden."})
 		}
 
 		if !musenalmApp.CanRefreshAgentLinkedDataURI(agent.URI()) {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Für diese URL ist kein Datenabgleich verfügbar.",
-			})
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "Für diese URL ist kein Datenabgleich verfügbar."})
 		}
 
 		refreshedAgent, err := musenalmApp.RefreshAgentLinkedData(agent.Id)
 		if err != nil {
 			switch {
 			case errors.Is(err, musenalmapp.ErrLinkedDataRefreshUnsupportedURI):
-				return e.JSON(http.StatusBadRequest, map[string]any{
-					"error": "Für diese URL ist kein Datenabgleich verfügbar.",
-				})
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "Für diese URL ist kein Datenabgleich verfügbar."})
 			case errors.Is(err, musenalmapp.ErrLinkedDataRefreshStaleURI):
-				return e.JSON(http.StatusConflict, map[string]any{
-					"error": "Die URL wurde inzwischen geändert. Bitte Seite neu laden.",
-				})
+				return e.JSON(http.StatusConflict, map[string]any{"error": "Die URL wurde inzwischen geändert. Bitte Seite neu laden."})
 			default:
 				app.Logger().Error("Failed to refresh person linked data", "agent_id", agent.Id, "error", err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "Verknüpfte Daten konnten nicht aktualisiert werden.",
-				})
+				return e.JSON(http.StatusInternalServerError, map[string]any{"error": "Verknüpfte Daten konnten nicht aktualisiert werden."})
 			}
 		}
 
@@ -505,56 +416,11 @@ func (p *PersonEditPage) GETGNDLookup(app *musenalmapp.App) HandleFunc {
 		if query == "" {
 			return e.JSON(http.StatusOK, []map[string]any{})
 		}
-
 		results, err := app.SearchPersonGNDNameSuggestions(e.Request.Context(), query)
 		if err != nil {
 			app.Logger().Error("Failed person GND lookup", "query", query, "error", err)
-			return e.JSON(http.StatusBadGateway, map[string]any{
-				"error": "GND-Suche ist gerade nicht verfuegbar.",
-			})
+			return e.JSON(http.StatusBadGateway, map[string]any{"error": "GND-Suche ist gerade nicht verfuegbar."})
 		}
-
 		return e.JSON(http.StatusOK, results)
-	}
-}
-
-func (p *PersonEditPage) POSTDelete(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := personDeletePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
-		}
-
-		agent, err := dbmodels.Agents_ID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Person wurde nicht gefunden.",
-			})
-		}
-
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.DeleteAgent(tx, agent, canonical.DeleteOptions{}, effects)
-		}); err != nil {
-			app.Logger().Error("Failed to delete agent", "agent_id", agent.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Löschen fehlgeschlagen."),
-			})
-		}
-
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":  true,
-			"redirect": URL_PERSONEN_REDIRECT,
-		})
 	}
 }

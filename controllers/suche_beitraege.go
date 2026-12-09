@@ -43,63 +43,25 @@ func NewBeitraegeFilterParameters(ev *core.RequestEvent) BeitraegeFilterParamete
 	}
 }
 
-func (p *BeitraegeFilterParameters) FieldSetBeitraege() []dbmodels.FTS5QueryRequest {
-	ret := []dbmodels.FTS5QueryRequest{}
-
-	if p.Agent != "" {
-		q := "\"" + p.Agent + "\""
-		que := dbmodels.NormalizeQuery(q)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.AGENTS_TABLE}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.Type != "" {
-		q := "\"" + p.Type + "\""
-		que := dbmodels.NormalizeQuery(q)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.MUSENALM_INHALTE_TYPE_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.Year != "" {
-		q := "\"" + p.Year + "\""
-		que := dbmodels.NormalizeQuery(q)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.ENTRIES_TABLE}, que)
-		ret = append(ret, req...)
-	}
-
-	return ret
-}
-
 func (p BeitraegeFilterParameters) ToQueryParams() string {
-	r := ""
-	if p.Agent != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_AGENT + "=" + url.QueryEscape(p.Agent)
-	}
-	if p.Type != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_TYPE + "=" + url.QueryEscape(p.Type)
-	}
-	if p.Year != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_YEAR + "=" + url.QueryEscape(p.Year)
-	}
+	r := p.ToQueryParamsWOScans()
 	if p.OnlyScans {
 		r += "&" + FILTER_PARAM_BEIAEGE_ONLYSCANS + "=on"
 	}
-
 	return r
 }
 
 func (p BeitraegeFilterParameters) ToQueryParamsWOScans() string {
 	r := ""
-	if p.Agent != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_AGENT + "=" + url.QueryEscape(p.Agent)
+	for _, kv := range [][2]string{
+		{FILTER_PARAM_BEIAEGE_AGENT, p.Agent},
+		{FILTER_PARAM_BEIAEGE_TYPE, p.Type},
+		{FILTER_PARAM_BEIAEGE_YEAR, p.Year},
+	} {
+		if kv[1] != "" {
+			r += "&" + kv[0] + "=" + url.QueryEscape(kv[1])
+		}
 	}
-	if p.Type != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_TYPE + "=" + url.QueryEscape(p.Type)
-	}
-	if p.Year != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_YEAR + "=" + url.QueryEscape(p.Year)
-	}
-
 	return r
 }
 
@@ -180,24 +142,8 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 		}
 
 		cs = filterPublicContents(cs)
-		if params.TypeString != "" {
-			filtered := make([]*dbmodels.Content, 0, len(cs))
-			for _, c := range cs {
-				if slices.Contains(c.MusenalmType(), params.TypeString) {
-					filtered = append(filtered, c)
-				}
-			}
-			cs = filtered
-		}
-		if filters.Type != "" {
-			filtered := make([]*dbmodels.Content, 0, len(cs))
-			for _, c := range cs {
-				if slices.Contains(c.MusenalmType(), filters.Type) {
-					filtered = append(filtered, c)
-				}
-			}
-			cs = filtered
-		}
+		cs = filterContentsByType(cs, params.TypeString)
+		cs = filterContentsByType(cs, filters.Type)
 		if filters.OnlyScans {
 			scans := make([]*dbmodels.Content, 0, len(cs))
 			for _, c := range cs {
@@ -369,15 +315,7 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 	}
 
 	pages := PagesMap(hits, contentsmap, DEFAULT_PAGESIZE)
-	pageCount := len(pages) - 1
-	if pageCount > 0 {
-		if params.Page < 1 || params.Page > pageCount {
-			params.Page = 1
-		}
-		hits = hits[pages[params.Page-1]:pages[params.Page]]
-	} else {
-		hits = []string{}
-	}
+	hits = sliceHitsPage(hits, pages, params.Page)
 
 	tL := slices.Collect(maps.Keys(types))
 	sort.Strings(tL)
@@ -416,14 +354,38 @@ func (p *SearchResultBeitraege) PagesCount() int {
 	return len(p.Pages) - 1
 }
 
-func PagesMapCounts(hits []string, counts map[string]int, pagesize int) []int {
+func filterContentsByType(cs []*dbmodels.Content, typ string) []*dbmodels.Content {
+	if typ == "" {
+		return cs
+	}
+	filtered := make([]*dbmodels.Content, 0, len(cs))
+	for _, c := range cs {
+		if slices.Contains(c.MusenalmType(), typ) {
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
+}
+
+func sliceHitsPage(hits []string, pages []int, page int) []string {
+	pageCount := len(pages) - 1
+	if pageCount <= 0 {
+		return []string{}
+	}
+	if page < 1 || page > pageCount {
+		page = 1
+	}
+	return hits[pages[page-1]:pages[page]]
+}
+
+func pagesByCount(hits []string, pagesize int, countOf func(string) int) []int {
 	ret := []int{0}
 	if len(hits) == 0 || pagesize <= 0 {
 		return ret
 	}
 	m := 0
 	for i, hit := range hits {
-		c := counts[hit]
+		c := countOf(hit)
 		if m > 0 && m+c > pagesize {
 			ret = append(ret, i)
 			m = c
@@ -435,23 +397,12 @@ func PagesMapCounts(hits []string, counts map[string]int, pagesize int) []int {
 	return ret
 }
 
+func PagesMapCounts(hits []string, counts map[string]int, pagesize int) []int {
+	return pagesByCount(hits, pagesize, func(hit string) int { return counts[hit] })
+}
+
 func PagesMap[T any](hits []string, hitmap map[string][]*T, pagesize int) []int {
-	ret := []int{0}
-	if len(hits) == 0 || pagesize <= 0 {
-		return ret
-	}
-	m := 0
-	for i, hit := range hits {
-		c := len(hitmap[hit])
-		if m > 0 && m+c > pagesize {
-			ret = append(ret, i)
-			m = c
-		} else {
-			m += c
-		}
-	}
-	ret = append(ret, len(hits))
-	return ret
+	return pagesByCount(hits, pagesize, func(hit string) int { return len(hitmap[hit]) })
 }
 
 func PagesArray[T any](hits []T, pagesize int) []int {

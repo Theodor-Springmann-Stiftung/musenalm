@@ -1,14 +1,221 @@
 package controllers
 
 import (
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	musapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/pagemodels"
+	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 )
+
+type adminLazyFilterOption struct {
+	Value       string
+	Label       string
+	Meta        string
+	MetaIsBadge bool
+}
+
+type adminLazyFilterData struct {
+	Kind        string
+	Title       string
+	Placeholder string
+	SpinnerID   string
+	Options     []adminLazyFilterOption
+}
+
+type adminListRouteSpec struct {
+	PageTemplate     string
+	PageLayout       string
+	ResultsTemplate  string
+	MoreTemplate     string
+	FilterTemplate   string
+	ErrorStatus      int // 0 defaults to 404; 500 uses Response500
+	HeadersOnResults bool
+	IncludeCountOOB  bool
+	BuildData        func(e *core.RequestEvent, req *templating.Request, showAggregated, includePageMeta bool) (map[string]any, error)
+	BuildFilter      func(kind string) (*adminLazyFilterData, error)
+}
+
+func requireAdminUserRedirect(e *core.RequestEvent, withReturnURL bool) (*templating.Request, error) {
+	req := templating.NewRequest(e)
+	if req.User() == nil {
+		if withReturnURL {
+			return req, e.Redirect(303, URL_LOGIN+"?redirectTo="+url.QueryEscape(req.FullURL()))
+		}
+		return req, e.Redirect(303, URL_LOGIN)
+	}
+	return req, nil
+}
+
+func boolHeaderValue(value any) string {
+	if typed, ok := value.(bool); ok && typed {
+		return "true"
+	}
+	return "false"
+}
+
+func intHeaderValue(value any) string {
+	if typed, ok := value.(int); ok {
+		return strconv.Itoa(typed)
+	}
+	return "0"
+}
+
+func writeAdminListHeaders(e *core.RequestEvent, data map[string]any) {
+	h := e.Response.Header()
+	h.Set("X-Has-More", boolHeaderValue(data["has_more"]))
+	h.Set("X-Next-Offset", intHeaderValue(data["next_offset"]))
+	h.Set("X-Current-Count", intHeaderValue(data["current_count"]))
+	h.Set("X-Total-Count", intHeaderValue(data["total_count"]))
+}
+
+func parseAdminOffsetParam(e *core.RequestEvent) int {
+	if offsetStr := strings.TrimSpace(e.Request.URL.Query().Get("offset")); offsetStr != "" {
+		if val, err := strconv.Atoi(offsetStr); err == nil && val >= 0 {
+			return val
+		}
+	}
+	return 0
+}
+
+func parseAdminLetterParam(e *core.RequestEvent) string {
+	letter := normalizeAdminLetter(strings.ToUpper(strings.TrimSpace(e.Request.URL.Query().Get("letter"))))
+	if !validAdminLetters[letter] {
+		return ""
+	}
+	return letter
+}
+
+func bindAdminListRoutes(rg *router.RouterGroup[*core.RequestEvent], engine *templating.Engine, spec adminListRouteSpec) {
+	respondErr := func(e *core.RequestEvent, err error, data map[string]any) error {
+		if spec.ErrorStatus == 500 {
+			return engine.Response500(e, err, data)
+		}
+		return engine.Response404(e, err, data)
+	}
+
+	rg.GET("", func(e *core.RequestEvent) error {
+		req, redir := requireAdminUserRedirect(e, true)
+		if redir != nil {
+			return redir
+		}
+		data, err := spec.BuildData(e, req, true, true)
+		if err != nil {
+			return respondErr(e, err, data)
+		}
+		if spec.IncludeCountOOB {
+			data["include_count_oob"] = false
+		}
+		return engine.Response200(e, spec.PageTemplate, data, adminPageLayout(e, spec.PageLayout))
+	})
+
+	rg.GET("results/", func(e *core.RequestEvent) error {
+		req, redir := requireAdminUserRedirect(e, true)
+		if redir != nil {
+			return redir
+		}
+		data, err := spec.BuildData(e, req, true, false)
+		if err != nil {
+			return respondErr(e, err, data)
+		}
+		if spec.IncludeCountOOB {
+			data["include_count_oob"] = true
+		}
+		if spec.HeadersOnResults {
+			writeAdminListHeaders(e, data)
+		}
+		return engine.Response200(e, spec.ResultsTemplate, data, pagemodels.LAYOUT_FRAGMENT)
+	})
+
+	rg.GET("more/", func(e *core.RequestEvent) error {
+		req, redir := requireAdminUserRedirect(e, true)
+		if redir != nil {
+			return redir
+		}
+		data, err := spec.BuildData(e, req, false, false)
+		if err != nil {
+			return respondErr(e, err, data)
+		}
+		if spec.IncludeCountOOB {
+			data["include_count_oob"] = false
+		}
+		writeAdminListHeaders(e, data)
+		return engine.Response200(e, spec.MoreTemplate, data, pagemodels.LAYOUT_FRAGMENT)
+	})
+
+	if spec.BuildFilter != nil && spec.FilterTemplate != "" {
+		rg.GET("filters/{kind}/", func(e *core.RequestEvent) error {
+			if _, redir := requireAdminUserRedirect(e, false); redir != nil {
+				return redir
+			}
+			data, err := spec.BuildFilter(e.Request.PathValue("kind"))
+			if err != nil {
+				return engine.Response404(e, err, nil)
+			}
+			return engine.Response200(e, spec.FilterTemplate, map[string]any{
+				"Kind":        data.Kind,
+				"Title":       data.Title,
+				"Placeholder": data.Placeholder,
+				"SpinnerID":   data.SpinnerID,
+				"Options":     data.Options,
+			}, pagemodels.LAYOUT_FRAGMENT)
+		})
+	}
+}
+
+func buildAdminYearLazyFilter(displayApp *musapp.App, spinnerID string) (*adminLazyFilterData, error) {
+	cache, err := displayApp.EnsureBaendeCache()
+	if err != nil {
+		return nil, err
+	}
+	years := cache.Years
+	if len(years) == 0 && len(cache.Entries) > 0 {
+		years = buildYearFilters(cache.Entries)
+	}
+	options := make([]adminLazyFilterOption, 0, len(years))
+	for _, year := range years {
+		label := strconv.Itoa(year)
+		if year == 0 {
+			label = "ohne Jahr"
+		}
+		options = append(options, adminLazyFilterOption{Value: strconv.Itoa(year), Label: label})
+	}
+	return &adminLazyFilterData{
+		Kind:        "year",
+		Title:       "Jahr",
+		Placeholder: "Jahre filtern...",
+		SpinnerID:   spinnerID,
+		Options:     options,
+	}, nil
+}
+
+func loadAdminEditorNamesCached(app core.App, musenalmApp *musapp.App, editorIDs []string) (map[string]string, error) {
+	if musenalmApp != nil {
+		if cache, err := musenalmApp.EnsureBaendeCache(); err == nil && cache != nil && cache.Users != nil {
+			names := make(map[string]string, len(editorIDs))
+			for _, id := range editorIDs {
+				if id == "" {
+					continue
+				}
+				if _, done := names[id]; done {
+					continue
+				}
+				if name := adminEditorDisplayName(cache.Users[id]); name != "" {
+					names[id] = name
+				}
+			}
+			return names, nil
+		}
+	}
+	return loadAdminEditorNames(app, editorIDs)
+}
 
 const adminMainNavigationHeader = "X-Admin-Main-Nav"
 

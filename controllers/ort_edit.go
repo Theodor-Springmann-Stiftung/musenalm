@@ -3,10 +3,8 @@ package controllers
 import (
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/canonical"
@@ -17,33 +15,58 @@ import (
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func init() {
-	pep := &OrtEditPage{
+	app.Register(&OrtEditPage{
 		StaticPage: pagemodels.StaticPage{
 			Name:     pagemodels.P_ORT_EDIT_NAME,
 			URL:      URL_ORT_EDIT,
 			Template: TEMPLATE_ORT_EDIT,
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
-	}
-	app.Register(pep)
+	})
 }
 
 type OrtEditPage struct {
 	pagemodels.StaticPage
 }
 
-func (p *OrtEditPage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
-	app := ia.Core()
+func (p *OrtEditPage) Setup(r *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
+	coreApp := ia.Core()
 	store := ia.GetCanonicalStore()
-	rg := router.Group(URL_ORT)
+
+	rg := r.Group(URL_ORT)
 	rg.BindFunc(middleware.IsAdminOrEditor())
-	rg.GET(URL_ORT_EDIT, p.GET(engine, app))
-	rg.POST(URL_ORT_EDIT, p.POST(engine, app, ia, store))
-	rg.POST(URL_ORT_STATUS, p.POSTStatus(app, ia, store))
-	rg.POST(URL_ORT_DELETE, p.POSTDelete(engine, app, ia, store))
+	rg.GET(URL_ORT_EDIT, p.GET(engine, coreApp))
+	rg.POST(URL_ORT_EDIT, p.POST(engine, coreApp, ia, store))
+	rg.POST(URL_ORT_STATUS, postStatusHandler(coreApp, ia, statusHandlerSpec[*dbmodels.Place]{
+		EntityName:  "place",
+		LogIDField:  "place_id",
+		NotFoundMsg: "Ort wurde nicht gefunden.",
+		Load:        dbmodels.Places_ID,
+		IDOf:        func(pl *dbmodels.Place) string { return pl.Id },
+		StateOf:     func(pl *dbmodels.Place) string { return pl.EditState() },
+		UpdatedOf:   func(pl *dbmodels.Place) types.DateTime { return pl.Updated() },
+		Update:      store.UpdatePlaceStatus,
+	}))
+	rg.POST(URL_ORT_DELETE, postDeleteHandler(coreApp, ia, deleteHandlerSpec[*dbmodels.Place]{
+		EntityName:  "place",
+		LogIDField:  "place_id",
+		NotFoundMsg: "Ort wurde nicht gefunden.",
+		RedirectURL: URL_ORTE_REDIRECT,
+		Load:        dbmodels.Places_ID,
+		IDOf:        func(pl *dbmodels.Place) string { return pl.Id },
+		Delete: func(tx core.App, pl *dbmodels.Place, effects *canonical.MutationEffects) error {
+			return store.DeletePlace(tx, pl, canonical.DeleteOptions{}, effects)
+		},
+	}))
+
+	newGroup := r.Group(URL_ORTE_NEW)
+	newGroup.BindFunc(middleware.IsAdminOrEditor())
+	newGroup.GET("", p.GETNew(engine, coreApp))
+	newGroup.POST("", p.POSTNew(engine, coreApp, ia, store))
 	return nil
 }
 
@@ -63,23 +86,14 @@ func NewOrtEditResult(app core.App, id string) (*OrtEditResult, error) {
 		return nil, err
 	}
 
-	var user *dbmodels.User
-	if place.Editor() != "" {
-		u, err := dbmodels.Users_ID(app, place.Editor())
-		if err == nil {
-			user = u
-		} else {
-			app.Logger().Error("Failed to load user for place editor", "place", place.Id, "error", err)
-		}
-	}
-
-	prev, next, err := placeNeighbors(app, place.Id)
+	prev, next, prevMusenalm, nextMusenalm, err := tableDualNeighbors(
+		app, dbmodels.PLACES_TABLE, dbmodels.Sort_Places_Name,
+		func(pl *dbmodels.Place) int { return pl.MusenalmID() },
+		func(pl *dbmodels.Place) string { return pl.Id },
+		place.Id,
+	)
 	if err != nil {
 		app.Logger().Error("Failed to load place neighbors", "place", place.Id, "error", err)
-	}
-	prevMusenalm, nextMusenalm, err := placeMusenalmNeighbors(app, place.Id)
-	if err != nil {
-		app.Logger().Error("Failed to load place Musenalm neighbors", "place", place.Id, "error", err)
 	}
 
 	entries, err := placeEntries(app, place.Id)
@@ -92,7 +106,7 @@ func NewOrtEditResult(app core.App, id string) (*OrtEditResult, error) {
 
 	return &OrtEditResult{
 		Place:        place,
-		User:         user,
+		User:         loadEditorUser(app, place.Editor(), "place", place.Id),
 		Prev:         prev,
 		Next:         next,
 		PrevMusenalm: prevMusenalm,
@@ -103,46 +117,42 @@ func NewOrtEditResult(app core.App, id string) (*OrtEditResult, error) {
 
 func (p *OrtEditPage) GET(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		data := make(map[string]any)
-		result, err := NewOrtEditResult(app, id)
+		result, err := NewOrtEditResult(app, e.Request.PathValue("id"))
 		if err != nil {
-			return engine.Response404(e, err, data)
+			return engine.Response404(e, err, map[string]any{})
 		}
-		data["result"] = result
-
-		req := templating.NewRequest(e)
-		data["csrf_token"] = req.Session().Token
-		data["cancel_url"] = cancelURLFromHeader(e)
-
-		if msg := popFlashSuccess(e); msg != "" {
-			data["success"] = msg
-		}
-
-		return engine.Response200(e, p.Template, data, p.Layout)
+		return renderEditPage(engine, e, p.Template, p.Layout, result, "", false)
 	}
 }
 
-func (p *OrtEditPage) renderError(engine *templating.Engine, app core.App, e *core.RequestEvent, message string, formdata *ortEditForm) error {
-	id := e.Request.PathValue("id")
-	data := make(map[string]any)
-	result, err := NewOrtEditResult(app, id)
+func (p *OrtEditPage) GETNew(engine *templating.Engine, app core.App) HandleFunc {
+	return func(e *core.RequestEvent) error {
+		return p.renderNew(engine, app, e, "")
+	}
+}
+
+func (p *OrtEditPage) renderNew(engine *templating.Engine, app core.App, e *core.RequestEvent, errMsg string) error {
+	collection, err := app.FindCollectionByNameOrId(dbmodels.PLACES_TABLE)
 	if err != nil {
-		return engine.Response404(e, err, data)
+		return engine.Response500(e, err, map[string]any{})
 	}
-	if formdata != nil && result != nil && result.Place != nil {
-		name := strings.TrimSpace(formdata.Name)
-		status := strings.TrimSpace(formdata.Status)
-		applyPlaceForm(result.Place, *formdata, name, status, nil)
+	place := dbmodels.NewPlace(core.NewRecord(collection))
+	place.SetEditState("Unknown")
+	return renderEditPage(engine, e, p.Template, p.Layout, &OrtEditResult{
+		Place:   place,
+		Entries: []*dbmodels.Entry{},
+	}, errMsg, true)
+}
+
+func (p *OrtEditPage) renderError(engine *templating.Engine, app core.App, e *core.RequestEvent, message string, formdata *ortEditForm) error {
+	result, err := NewOrtEditResult(app, e.Request.PathValue("id"))
+	if err != nil {
+		return engine.Response404(e, err, map[string]any{})
 	}
-	data["result"] = result
-	data["error"] = message
-
-	req := templating.NewRequest(e)
-	data["csrf_token"] = req.Session().Token
-	data["cancel_url"] = cancelURLFromHeader(e)
-
-	return engine.Response200(e, p.Template, data, p.Layout)
+	if formdata != nil && result.Place != nil {
+		formdata.applyTo(result.Place)
+	}
+	return renderEditPage(engine, e, p.Template, p.Layout, result, message, false)
 }
 
 type ortEditForm struct {
@@ -157,18 +167,27 @@ type ortEditForm struct {
 	Comment    string `form:"edit_comment"`
 }
 
-func applyPlaceForm(place *dbmodels.Place, formdata ortEditForm, name string, status string, user *dbmodels.FixedUser) {
-	place.SetName(name)
-	place.SetPseudonyms(strings.TrimSpace(formdata.Pseudonyms))
-	place.SetAnnotation(strings.TrimSpace(formdata.Annotation))
-	place.SetURI(strings.TrimSpace(formdata.URI))
-	place.SetFictional(formdata.Fictional)
-	place.SetEditState(status)
-	place.SetComment(strings.TrimSpace(formdata.Comment))
-	if user != nil && !user.IsSuperuser {
-		editorID := user.Id
-		place.SetEditor(editorID)
+func (f ortEditForm) toInput(editorID string) canonical.PlaceInput {
+	return canonical.PlaceInput{
+		Name:       f.Name,
+		Pseudonyms: f.Pseudonyms,
+		Annotation: f.Annotation,
+		URI:        f.URI,
+		Fictional:  f.Fictional,
+		Status:     f.Status,
+		Comment:    f.Comment,
+		EditorID:   editorID,
 	}
+}
+
+func (f ortEditForm) applyTo(place *dbmodels.Place) {
+	place.SetName(strings.TrimSpace(f.Name))
+	place.SetPseudonyms(strings.TrimSpace(f.Pseudonyms))
+	place.SetAnnotation(strings.TrimSpace(f.Annotation))
+	place.SetURI(strings.TrimSpace(f.URI))
+	place.SetFictional(f.Fictional)
+	place.SetEditState(strings.TrimSpace(f.Status))
+	place.SetComment(strings.TrimSpace(f.Comment))
 }
 
 func (p *OrtEditPage) POST(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
@@ -176,11 +195,10 @@ func (p *OrtEditPage) POST(engine *templating.Engine, app core.App, ia pagemodel
 		id := e.Request.PathValue("id")
 		req := templating.NewRequest(e)
 
-		formdata := ortEditForm{}
+		var formdata ortEditForm
 		if err := e.BindBody(&formdata); err != nil {
 			return p.renderError(engine, app, e, "Formulardaten ungültig.", nil)
 		}
-
 		if err := req.CheckCSRF(formdata.CSRFToken); err != nil {
 			return p.renderError(engine, app, e, err.Error(), &formdata)
 		}
@@ -191,120 +209,50 @@ func (p *OrtEditPage) POST(engine *templating.Engine, app core.App, ia pagemodel
 		}
 
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			editorID := req.EditorUserID()
-			return store.UpdatePlace(tx, place, canonical.PlaceInput{
-				Name:       formdata.Name,
-				Pseudonyms: formdata.Pseudonyms,
-				Annotation: formdata.Annotation,
-				URI:        formdata.URI,
-				Fictional:  formdata.Fictional,
-				Status:     formdata.Status,
-				Comment:    formdata.Comment,
-				EditorID:   editorID,
-			}, effects)
+			return store.UpdatePlace(tx, place, formdata.toInput(req.EditorUserID()), effects)
 		}); err != nil {
 			app.Logger().Error("Failed to save place", "place_id", place.Id, "error", err)
 			return p.renderError(engine, app, e, canonicalErrorMessage(err, "Speichern fehlgeschlagen."), &formdata)
 		}
 
 		if strings.TrimSpace(formdata.SaveAction) == "view" {
-			redirect := fmt.Sprintf(URL_REIHEN_PLACE_FILTER, strconv.Itoa(place.MusenalmID()))
-			return e.Redirect(http.StatusSeeOther, redirect)
+			return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_REIHEN_PLACE_FILTER, strconv.Itoa(place.MusenalmID())))
 		}
 		setFlashSuccess(e, "Änderungen gespeichert.")
-		redirect := fmt.Sprintf(URL_ORT_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_ORT_EDIT_FORMAT, id))
 	}
 }
 
-func (p *OrtEditPage) POSTStatus(app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
+func (p *OrtEditPage) POSTNew(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
 		req := templating.NewRequest(e)
 
-		payload := statusUpdatePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
+		var formdata ortEditForm
+		if err := e.BindBody(&formdata); err != nil {
+			return p.renderNew(engine, app, e, "Formulardaten ungültig.")
 		}
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		if err := req.CheckCSRF(formdata.CSRFToken); err != nil {
+			return p.renderNew(engine, app, e, err.Error())
 		}
 
-		place, err := dbmodels.Places_ID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Ort wurde nicht gefunden.",
-			})
-		}
-
+		var createdPlace *dbmodels.Place
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.UpdatePlaceStatus(tx, place, payload.Status, req.EditorUserID(), effects)
+			place, err := store.CreatePlace(tx, formdata.toInput(req.EditorUserID()), effects)
+			if err != nil {
+				return err
+			}
+			createdPlace = place
+			return nil
 		}); err != nil {
-			app.Logger().Error("Failed to update place status", "place_id", place.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Status konnte nicht gespeichert werden."),
-			})
+			app.Logger().Error("Failed to create place", "error", err)
+			return p.renderNew(engine, app, e, canonicalErrorMessage(err, "Speichern fehlgeschlagen."))
+		}
+		if createdPlace == nil {
+			return p.renderNew(engine, app, e, "Speichern fehlgeschlagen.")
 		}
 
-		freshPlace, freshErr := dbmodels.Places_ID(app, id)
-		if freshErr == nil && freshPlace != nil {
-			place = freshPlace
-		}
-
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":     true,
-			"status":      place.EditState(),
-			"last_edited": place.Updated().Time().Format(time.RFC3339Nano),
-		})
-	}
-}
-
-type ortDeletePayload struct {
-	CSRFToken string `json:"csrf_token"`
-}
-
-func (p *OrtEditPage) POSTDelete(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := ortDeletePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
-		}
-
-		place, err := dbmodels.Places_ID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Ort wurde nicht gefunden.",
-			})
-		}
-
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.DeletePlace(tx, place, canonical.DeleteOptions{}, effects)
-		}); err != nil {
-			app.Logger().Error("Failed to delete place", "place_id", place.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Löschen fehlgeschlagen."),
-			})
-		}
-
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":  true,
-			"redirect": URL_ORTE_REDIRECT,
-		})
+		setFlashSuccess(e, "Änderungen gespeichert.")
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_ORT_EDIT_REDIRECT, createdPlace.Id))
 	}
 }
 
@@ -317,58 +265,4 @@ func placeEntries(app core.App, placeID string) ([]*dbmodels.Entry, error) {
 		)).
 		All(&entries)
 	return entries, err
-}
-
-func placeNeighbors(app core.App, currentID string) (*dbmodels.Place, *dbmodels.Place, error) {
-	places := []*dbmodels.Place{}
-	if err := app.RecordQuery(dbmodels.PLACES_TABLE).All(&places); err != nil {
-		return nil, nil, err
-	}
-	if len(places) == 0 {
-		return nil, nil, nil
-	}
-	dbmodels.Sort_Places_Name(places)
-	for index, item := range places {
-		if item.Id != currentID {
-			continue
-		}
-		var prev *dbmodels.Place
-		var next *dbmodels.Place
-		if index > 0 {
-			prev = places[index-1]
-		}
-		if index+1 < len(places) {
-			next = places[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
-}
-
-func placeMusenalmNeighbors(app core.App, currentID string) (*dbmodels.Place, *dbmodels.Place, error) {
-	places := []*dbmodels.Place{}
-	if err := app.RecordQuery(dbmodels.PLACES_TABLE).All(&places); err != nil {
-		return nil, nil, err
-	}
-	if len(places) == 0 {
-		return nil, nil, nil
-	}
-	sort.Slice(places, func(i, j int) bool {
-		return places[i].MusenalmID() < places[j].MusenalmID()
-	})
-	for index, item := range places {
-		if item.Id != currentID {
-			continue
-		}
-		var prev *dbmodels.Place
-		var next *dbmodels.Place
-		if index > 0 {
-			prev = places[index-1]
-		}
-		if index+1 < len(places) {
-			next = places[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
 }

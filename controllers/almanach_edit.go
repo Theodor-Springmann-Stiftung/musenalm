@@ -15,64 +15,121 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func init() {
-	ep := &AlmanachEditPage{
+	musapp.Register(&AlmanachEditPage{
 		StaticPage: pagemodels.StaticPage{
 			Name:     pagemodels.P_ALMANACH_EDIT_NAME,
 			URL:      URL_ALMANACH_EDIT,
 			Template: TEMPLATE_ALMANACH_EDIT,
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
-	}
-	musapp.Register(ep)
+	})
 }
 
 type AlmanachEditPage struct {
 	pagemodels.StaticPage
 }
 
-func (p *AlmanachEditPage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
-	app := ia.Core()
+func (p *AlmanachEditPage) Setup(r *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
+	coreApp := ia.Core()
 	store := ia.GetCanonicalStore()
-	rg := router.Group(URL_ALMANACH_ADMIN_BASE)
+
+	rg := r.Group(URL_ALMANACH_ADMIN_BASE)
 	rg.BindFunc(middleware.IsAdminOrEditor())
-	rg.GET(URL_ALMANACH_EDIT, p.GET(engine, app, ia))
-	rg.POST(URL_ALMANACH_STATUS, p.POSTStatus(app, ia, store))
-	rg.POST(URL_ALMANACH_EDIT+"save", p.POSTSave(engine, app, ia, store))
-	rg.POST(URL_ALMANACH_EDIT+"delete", p.POSTDelete(engine, app, ia, store))
+	rg.GET(URL_ALMANACH_EDIT, p.GET(engine, coreApp, ia))
+	rg.POST(URL_ALMANACH_STATUS, postStatusHandler(coreApp, ia, statusHandlerSpec[*dbmodels.Entry]{
+		EntityName:  "almanach",
+		LogIDField:  "entry_id",
+		NotFoundMsg: "Band wurde nicht gefunden.",
+		Load:        dbmodels.Entries_MusenalmID,
+		IDOf:        func(en *dbmodels.Entry) string { return en.Id },
+		StateOf:     func(en *dbmodels.Entry) string { return en.EditState() },
+		UpdatedOf:   func(en *dbmodels.Entry) types.DateTime { return en.Updated() },
+		Update:      store.UpdateEntryStatus,
+	}))
+	rg.POST(URL_ALMANACH_EDIT+"save", p.POSTSave(coreApp, ia, store))
+	rg.POST(URL_ALMANACH_EDIT+"delete", postDeleteHandler(coreApp, ia, deleteHandlerSpec[*dbmodels.Entry]{
+		EntityName:  "almanach entry",
+		LogIDField:  "entry_id",
+		NotFoundMsg: "Band wurde nicht gefunden.",
+		RedirectURL: URL_ALMANACH_REIHEN_REDIRECT,
+		Load:        dbmodels.Entries_MusenalmID,
+		IDOf:        func(en *dbmodels.Entry) string { return en.Id },
+		Delete: func(tx core.App, en *dbmodels.Entry, effects *canonical.MutationEffects) error {
+			return store.DeleteEntry(tx, en, canonical.DeleteOptions{}, effects)
+		},
+	}))
+
+	newGroup := r.Group(URL_ALMANACH_NEW)
+	newGroup.BindFunc(middleware.IsAdminOrEditor())
+	newGroup.GET("", p.GETNew(engine, coreApp))
+	newGroup.POST(URL_ALMANACH_NEW_SAVE, p.POSTNewSave(coreApp, ia, store))
 	return nil
+}
+
+func (p *AlmanachEditPage) renderForm(engine *templating.Engine, app core.App, e *core.RequestEvent, result *AlmanachEditResult, filters BeitraegeFilterParameters, isNew bool) error {
+	req := templating.NewRequest(e)
+	data := map[string]any{
+		"result":           result,
+		"filters":          filters,
+		"csrf_token":       req.Session().Token,
+		"item_types":       dbmodels.ITEM_TYPE_VALUES,
+		"agent_relations":  dbmodels.AGENT_RELATIONS,
+		"language_options": dbmodels.LANGUAGE_VALUES,
+		"cancel_url":       cancelURLFromHeader(e),
+	}
+	if allPlaces, err := dbmodels.Places_All(app); err == nil {
+		dbmodels.Sort_Places_Name(allPlaces)
+		data["place_options"] = allPlaces
+	}
+	if isNew {
+		data["is_new"] = true
+	} else if msg := popFlashSuccess(e); msg != "" {
+		data["success"] = msg
+	}
+	return engine.Response200(e, p.Template, data, p.Layout)
 }
 
 func (p *AlmanachEditPage) GET(engine *templating.Engine, app core.App, ma pagemodels.IApp) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-		data := make(map[string]any)
 		filters := NewBeitraegeFilterParameters(e)
 		displayApp, _ := ma.(*musapp.App)
-		result, err := NewAlmanachEditResult(app, displayApp, id, filters)
+		result, err := NewAlmanachEditResult(app, displayApp, e.Request.PathValue("id"), filters)
 		if err != nil {
-			engine.Response404(e, err, nil)
+			return engine.Response404(e, err, nil)
 		}
-		data["result"] = result
-		data["filters"] = filters
-		data["csrf_token"] = req.Session().Token
-		data["item_types"] = dbmodels.ITEM_TYPE_VALUES
-		data["agent_relations"] = dbmodels.AGENT_RELATIONS
-		data["language_options"] = dbmodels.LANGUAGE_VALUES
-		if allPlaces, err := dbmodels.Places_All(app); err == nil {
-			dbmodels.Sort_Places_Name(allPlaces)
-			data["place_options"] = allPlaces
-		}
-		data["cancel_url"] = cancelURLFromHeader(e)
+		return p.renderForm(engine, app, e, result, filters, false)
+	}
+}
 
-		if msg := popFlashSuccess(e); msg != "" {
-			data["success"] = msg
+func (p *AlmanachEditPage) GETNew(engine *templating.Engine, app core.App) HandleFunc {
+	return func(e *core.RequestEvent) error {
+		collection, err := app.FindCollectionByNameOrId(dbmodels.ENTRIES_TABLE)
+		if err != nil {
+			return engine.Response500(e, err, map[string]any{})
 		}
+		entry := dbmodels.NewEntry(core.NewRecord(collection))
+		entry.SetEditState("Unknown")
 
-		return engine.Response200(e, p.Template, data, p.Layout)
+		result := &AlmanachEditResult{
+			Series: []*dbmodels.Series{},
+			Places: []*dbmodels.Place{},
+			Agents: map[string]*dbmodels.Agent{},
+			AlmanachResult: AlmanachResult{
+				Entry:           entry,
+				SeriesRelations: []*dbmodels.REntriesSeries{},
+				Contents:        []*dbmodels.Content{},
+				Items:           []*dbmodels.Item{},
+				EntriesSeries:   map[string]*dbmodels.REntriesSeries{},
+				EntriesAgents:   []*dbmodels.REntriesAgents{},
+				ContentsAgents:  map[string][]*dbmodels.RContentsAgents{},
+				Types:           []string{},
+			},
+		}
+		return p.renderForm(engine, app, e, result, NewBeitraegeFilterParameters(e), true)
 	}
 }
 
@@ -99,51 +156,35 @@ func NewAlmanachEditResult(app core.App, displayApp *musapp.App, id string, filt
 		return nil, err
 	}
 
-	var user *dbmodels.User
-	if result.Entry.Editor() != "" {
-		u, err := dbmodels.Users_ID(app, result.Entry.Editor())
-		if err == nil {
-			user = u
-		} else {
-			app.Logger().Error("Failed to load user for entry editor", "entry", result.Entry.Id, "error", err)
-		}
-	}
-
-	prevByID := result.Entry.Prev(app)
-	nextByID := result.Entry.Next(app)
 	prevByTitle, nextByTitle, err := entryNeighborsByPreferredTitle(app, result.Entry.Id)
 	if err != nil {
 		app.Logger().Error("Failed to load entry neighbors", "entry", result.Entry.Id, "error", err)
 	}
 
 	series := []*dbmodels.Series{}
-	{
-		sids := make([]any, 0, len(result.SeriesRelations)+1)
-		if sid := result.Entry.Series(); sid != "" {
-			sids = append(sids, sid)
+	sids := make([]any, 0, len(result.SeriesRelations)+1)
+	if sid := result.Entry.Series(); sid != "" {
+		sids = append(sids, sid)
+	}
+	for _, rel := range result.SeriesRelations {
+		if rel != nil && rel.Series() != "" {
+			sids = append(sids, rel.Series())
 		}
-		for _, rel := range result.SeriesRelations {
-			if rel != nil && rel.Series() != "" {
-				sids = append(sids, rel.Series())
-			}
+	}
+	if len(sids) > 0 {
+		if series, err = dbmodels.Series_IDs(app, sids); err != nil {
+			return nil, err
 		}
-		if len(sids) > 0 {
-			series, err = dbmodels.Series_IDs(app, sids)
-			if err != nil {
-				return nil, err
-			}
-			dbmodels.Sort_Series_Title(series)
-		}
+		dbmodels.Sort_Series_Title(series)
 	}
 
 	places := []*dbmodels.Place{}
 	if placeIDs := result.Entry.Places(); len(placeIDs) > 0 {
-		placeIDsAny := make([]any, 0, len(placeIDs))
-		for _, placeID := range placeIDs {
-			placeIDsAny = append(placeIDsAny, placeID)
+		placeIDsAny := make([]any, len(placeIDs))
+		for i, placeID := range placeIDs {
+			placeIDsAny[i] = placeID
 		}
-		places, err = dbmodels.Places_IDs(app, placeIDsAny)
-		if err != nil {
+		if places, err = dbmodels.Places_IDs(app, placeIDsAny); err != nil {
 			return nil, err
 		}
 		dbmodels.Sort_Places_Name(places)
@@ -169,60 +210,46 @@ func NewAlmanachEditResult(app core.App, displayApp *musapp.App, id string, filt
 	}
 
 	return &AlmanachEditResult{
-		User:           user,
+		User:           loadEditorUser(app, result.Entry.Editor(), "entry", result.Entry.Id),
 		Series:         series,
 		Places:         places,
 		Agents:         agents,
 		AlmanachResult: *result,
-		NextByID:       nextByID,
-		PrevByID:       prevByID,
+		NextByID:       result.Entry.Next(app),
+		PrevByID:       result.Entry.Prev(app),
 		NextByTitle:    nextByTitle,
 		PrevByTitle:    prevByTitle,
 	}, nil
 }
 
-func (p *AlmanachEditPage) POSTSave(engine *templating.Engine, app core.App, ma pagemodels.IApp, store *canonical.Store) HandleFunc {
+func saveEntrySubResources(tx core.App, store *canonical.Store, entry *dbmodels.Entry, payload *almanachEditPayload, effects *canonical.MutationEffects) error {
+	if err := store.SaveEntryItems(tx, entry, canonicalItemInputs(payload.Items), payload.DeletedItemIDs); err != nil {
+		return err
+	}
+	if err := store.SaveEntrySeriesRelations(tx, entry, payload.PreferredSeriesID, canonicalEntrySeriesRelationInputs(payload.SeriesRelations), canonicalNewEntrySeriesRelationInputs(payload.NewSeriesRelations), payload.DeletedSeriesRelationIDs, effects); err != nil {
+		return err
+	}
+	return store.SaveEntryAgentRelations(tx, entry, canonicalRelationInputs(payload.AgentRelations), canonicalNewRelationInputs(payload.NewAgentRelations), payload.DeletedAgentRelationIDs, effects)
+}
+
+func (p *AlmanachEditPage) POSTSave(app core.App, ma pagemodels.IApp, store *canonical.Store) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := almanachEditPayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		req, payload, respErr := bindJSONWithCSRF(e, func(p *almanachEditPayload) string { return p.CSRFToken })
+		if payload == nil {
+			return respErr
 		}
 
 		entry, err := dbmodels.Entries_MusenalmID(app, id)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Band wurde nicht gefunden.",
-			})
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "Band wurde nicht gefunden."})
 		}
 
-		user := req.User()
 		if err := runCanonicalMutation(app, ma, func(tx core.App, effects *canonical.MutationEffects) error {
-			editorID := req.EditorUserID()
-			entryInput := canonicalEntryInput(&payload, editorID)
-			if err := store.UpdateEntry(tx, entry, entryInput, effects); err != nil {
+			if err := store.UpdateEntry(tx, entry, canonicalEntryInput(payload, req.EditorUserID()), effects); err != nil {
 				return err
 			}
-			if err := store.SaveEntryItems(tx, entry, canonicalItemInputs(payload.Items), payload.DeletedItemIDs); err != nil {
-				return err
-			}
-			if err := store.SaveEntrySeriesRelations(tx, entry, payload.PreferredSeriesID, canonicalEntrySeriesRelationInputs(payload.SeriesRelations), canonicalNewEntrySeriesRelationInputs(payload.NewSeriesRelations), payload.DeletedSeriesRelationIDs, effects); err != nil {
-				return err
-			}
-			if err := store.SaveEntryAgentRelations(tx, entry, canonicalRelationInputs(payload.AgentRelations), canonicalNewRelationInputs(payload.NewAgentRelations), payload.DeletedAgentRelationIDs, effects); err != nil {
-				return err
-			}
-			return nil
+			return saveEntrySubResources(tx, store, entry, payload, effects)
 		}); err != nil {
 			app.Logger().Error("Failed to save almanach entry", "entry_id", entry.Id, "error", err)
 			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
@@ -230,8 +257,7 @@ func (p *AlmanachEditPage) POSTSave(engine *templating.Engine, app core.App, ma 
 			})
 		}
 
-		freshEntry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err == nil {
+		if freshEntry, err := dbmodels.Entries_MusenalmID(app, id); err == nil {
 			entry = freshEntry
 		}
 
@@ -240,7 +266,7 @@ func (p *AlmanachEditPage) POSTSave(engine *templating.Engine, app core.App, ma 
 			"date": functions.GermanDate(entry.Updated()),
 			"time": functions.GermanTime(entry.Updated()),
 		}
-		if user != nil && strings.TrimSpace(user.Name) != "" {
+		if user := req.User(); user != nil && strings.TrimSpace(user.Name) != "" {
 			updatedInfo["user"] = user.Name
 		}
 
@@ -254,89 +280,40 @@ func (p *AlmanachEditPage) POSTSave(engine *templating.Engine, app core.App, ma 
 	}
 }
 
-func (p *AlmanachEditPage) POSTStatus(app core.App, ma pagemodels.IApp, store *canonical.Store) HandleFunc {
+func (p *AlmanachEditPage) POSTNewSave(app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := statusUpdatePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		req, payload, respErr := bindJSONWithCSRF(e, func(p *almanachEditPayload) string { return p.CSRFToken })
+		if payload == nil {
+			return respErr
 		}
 
-		entry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Band wurde nicht gefunden.",
-			})
-		}
-
-		if err := runCanonicalMutation(app, ma, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.UpdateEntryStatus(tx, entry, payload.Status, req.EditorUserID(), effects)
+		var entry *dbmodels.Entry
+		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
+			newEntry, err := store.CreateEntry(tx, canonicalEntryInput(payload, req.EditorUserID()), effects)
+			if err != nil {
+				return err
+			}
+			if err := saveEntrySubResources(tx, store, newEntry, payload, effects); err != nil {
+				return err
+			}
+			entry = newEntry
+			return nil
 		}); err != nil {
-			app.Logger().Error("Failed to update almanach status", "entry_id", entry.Id, "error", err)
+			app.Logger().Error("Failed to create almanach entry", "error", err)
 			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Status konnte nicht gespeichert werden."),
+				"error": canonicalErrorMessage(err, "Speichern fehlgeschlagen."),
 			})
 		}
 
-		freshEntry, freshErr := dbmodels.Entries_MusenalmID(app, id)
-		if freshErr == nil && freshEntry != nil {
-			entry = freshEntry
+		redirect := URL_HOME
+		if entry != nil {
+			redirect = fmt.Sprintf(URL_ALMANACH_EDIT_FORMAT, fmt.Sprintf("%d", entry.MusenalmID()))
 		}
-
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":     true,
-			"status":      entry.EditState(),
-			"last_edited": entry.Updated().Time().Format(time.RFC3339Nano),
-		})
-	}
-}
-
-func (p *AlmanachEditPage) POSTDelete(engine *templating.Engine, app core.App, ma pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := almanachDeletePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
-		}
-
-		entry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Band wurde nicht gefunden.",
-			})
-		}
-
-		if err := runCanonicalMutation(app, ma, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.DeleteEntry(tx, entry, canonical.DeleteOptions{}, effects)
-		}); err != nil {
-			app.Logger().Error("Failed to delete almanach entry", "entry_id", entry.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Löschen fehlgeschlagen."),
-			})
-		}
-
+		setFlashSuccess(e, "Änderungen gespeichert.")
 		return e.JSON(http.StatusOK, map[string]any{
 			"success":  true,
-			"redirect": URL_ALMANACH_REIHEN_REDIRECT,
+			"message":  "Änderungen gespeichert.",
+			"redirect": redirect,
 		})
 	}
 }
@@ -355,10 +332,6 @@ type almanachEditPayload struct {
 	AgentRelations           []almanachRelationPayload          `json:"agent_relations"`
 	NewAgentRelations        []almanachNewRelationPayload       `json:"new_agent_relations"`
 	DeletedAgentRelationIDs  []string                           `json:"deleted_agent_relation_ids"`
-}
-
-type almanachDeletePayload struct {
-	CSRFToken string `json:"csrf_token" form:"csrf_token"`
 }
 
 type almanachEntryPayload struct {

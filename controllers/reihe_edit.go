@@ -4,9 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/canonical"
@@ -16,33 +15,58 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func init() {
-	rep := &ReiheEditPage{
+	app.Register(&ReiheEditPage{
 		StaticPage: pagemodels.StaticPage{
 			Name:     pagemodels.P_REIHE_EDIT_NAME,
 			URL:      URL_REIHE_EDIT,
 			Template: TEMPLATE_REIHE_EDIT,
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
-	}
-	app.Register(rep)
+	})
 }
 
 type ReiheEditPage struct {
 	pagemodels.StaticPage
 }
 
-func (p *ReiheEditPage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
-	app := ia.Core()
+func (p *ReiheEditPage) Setup(r *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
+	coreApp := ia.Core()
 	store := ia.GetCanonicalStore()
-	rg := router.Group(URL_REIHE_ADMIN_BASE)
+
+	rg := r.Group(URL_REIHE_ADMIN_BASE)
 	rg.BindFunc(middleware.IsAdminOrEditor())
-	rg.GET(URL_REIHE_EDIT, p.GET(engine, app))
-	rg.POST(URL_REIHE_EDIT, p.POST(engine, app, ia, store))
-	rg.POST(URL_REIHE_STATUS, p.POSTStatus(app, ia, store))
-	rg.POST(URL_REIHE_DELETE, p.POSTDelete(engine, app, ia, store))
+	rg.GET(URL_REIHE_EDIT, p.GET(engine, coreApp))
+	rg.POST(URL_REIHE_EDIT, p.POST(engine, coreApp, ia, store))
+	rg.POST(URL_REIHE_STATUS, postStatusHandler(coreApp, ia, statusHandlerSpec[*dbmodels.Series]{
+		EntityName:  "series",
+		LogIDField:  "series_id",
+		NotFoundMsg: "Reihe wurde nicht gefunden.",
+		Load:        dbmodels.Series_MusenalmID,
+		IDOf:        func(s *dbmodels.Series) string { return s.Id },
+		StateOf:     func(s *dbmodels.Series) string { return s.EditState() },
+		UpdatedOf:   func(s *dbmodels.Series) types.DateTime { return s.Updated() },
+		Update:      store.UpdateSeriesStatus,
+	}))
+	rg.POST(URL_REIHE_DELETE, postDeleteHandler(coreApp, ia, deleteHandlerSpec[*dbmodels.Series]{
+		EntityName:  "series",
+		LogIDField:  "series_id",
+		NotFoundMsg: "Reihe wurde nicht gefunden.",
+		RedirectURL: URL_REIHEN_REDIRECT,
+		Load:        dbmodels.Series_MusenalmID,
+		IDOf:        func(s *dbmodels.Series) string { return s.Id },
+		Delete: func(tx core.App, s *dbmodels.Series, effects *canonical.MutationEffects) error {
+			return store.DeleteSeries(tx, s, canonical.DeleteOptions{}, effects)
+		},
+	}))
+
+	newGroup := r.Group(URL_REIHEN_NEW)
+	newGroup.BindFunc(middleware.IsAdminOrEditor())
+	newGroup.GET("", p.GETNew(engine, coreApp))
+	newGroup.POST("", p.POSTNew(engine, coreApp, ia, store))
 	return nil
 }
 
@@ -69,23 +93,14 @@ func NewReiheEditResult(app core.App, id string) (*ReiheEditResult, error) {
 		return nil, err
 	}
 
-	var user *dbmodels.User
-	if series.Editor() != "" {
-		u, err := dbmodels.Users_ID(app, series.Editor())
-		if err == nil {
-			user = u
-		} else {
-			app.Logger().Error("Failed to load user for series editor", "series", series.Id, "error", err)
-		}
-	}
-
-	prev, next, err := seriesNeighbors(app, series.Id)
+	prev, next, prevMusenalm, nextMusenalm, err := tableDualNeighbors(
+		app, dbmodels.SERIES_TABLE, dbmodels.Sort_Series_Title,
+		func(s *dbmodels.Series) int { return s.MusenalmID() },
+		func(s *dbmodels.Series) string { return s.Id },
+		series.Id,
+	)
 	if err != nil {
 		app.Logger().Error("Failed to load series neighbors", "series", series.Id, "error", err)
-	}
-	prevMusenalm, nextMusenalm, err := seriesMusenalmNeighbors(app, series.Id)
-	if err != nil {
-		app.Logger().Error("Failed to load series Musenalm neighbors", "series", series.Id, "error", err)
 	}
 
 	entryOrder := series.EntryOrder()
@@ -119,16 +134,9 @@ func NewReiheEditResult(app core.App, id string) (*ReiheEditResult, error) {
 		dbmodels.SortEntriesForSeries(preferredEntries, entryOrder)
 	}
 
-	entryOrderJSON := "[]"
-	if len(entryOrder) > 0 {
-		if encoded, err := json.Marshal(entryOrder); err == nil {
-			entryOrderJSON = string(encoded)
-		}
-	}
-
 	return &ReiheEditResult{
 		Series:            series,
-		User:              user,
+		User:              loadEditorUser(app, series.Editor(), "series", series.Id),
 		Prev:              prev,
 		Next:              next,
 		PrevMusenalm:      prevMusenalm,
@@ -140,162 +148,67 @@ func NewReiheEditResult(app core.App, id string) (*ReiheEditResult, error) {
 		PreferredEntries:  preferredEntries,
 		PreferredEntryIDs: preferredEntryIDs,
 		HasCustomOrder:    len(entryOrder) > 0,
-		EntryOrderJSON:    entryOrderJSON,
+		EntryOrderJSON:    marshalEntryOrderJSON(entryOrder),
 	}, nil
+}
+
+func marshalEntryOrderJSON(order []string) string {
+	if len(order) == 0 {
+		return "[]"
+	}
+	if encoded, err := json.Marshal(order); err == nil {
+		return string(encoded)
+	}
+	return "[]"
 }
 
 func (p *ReiheEditPage) GET(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		data := make(map[string]any)
-		result, err := NewReiheEditResult(app, id)
+		result, err := NewReiheEditResult(app, e.Request.PathValue("id"))
 		if err != nil {
-			return engine.Response404(e, err, data)
+			return engine.Response404(e, err, map[string]any{})
 		}
-		data["result"] = result
-
-		req := templating.NewRequest(e)
-		data["csrf_token"] = req.Session().Token
-		data["cancel_url"] = cancelURLFromHeader(e)
-
-		if msg := popFlashSuccess(e); msg != "" {
-			data["success"] = msg
-		}
-
-		return engine.Response200(e, p.Template, data, p.Layout)
+		return renderEditPage(engine, e, p.Template, p.Layout, result, "", false)
 	}
+}
+
+func (p *ReiheEditPage) GETNew(engine *templating.Engine, app core.App) HandleFunc {
+	return func(e *core.RequestEvent) error {
+		return p.renderNew(engine, app, e, "")
+	}
+}
+
+func (p *ReiheEditPage) renderNew(engine *templating.Engine, app core.App, e *core.RequestEvent, errMsg string) error {
+	collection, err := app.FindCollectionByNameOrId(dbmodels.SERIES_TABLE)
+	if err != nil {
+		return engine.Response500(e, err, map[string]any{})
+	}
+	series := dbmodels.NewSeries(core.NewRecord(collection))
+	series.SetEditState("Unknown")
+	return renderEditPage(engine, e, p.Template, p.Layout, &ReiheEditResult{
+		Series:           series,
+		Entries:          []*dbmodels.Entry{},
+		Contents:         []*dbmodels.Content{},
+		ContentEntries:   map[string]*dbmodels.Entry{},
+		ContentTypes:     map[string][]string{},
+		PreferredEntries: []*dbmodels.Entry{},
+	}, errMsg, true)
 }
 
 func (p *ReiheEditPage) renderError(engine *templating.Engine, app core.App, e *core.RequestEvent, message string, formdata *reiheEditForm) error {
-	id := e.Request.PathValue("id")
-	data := make(map[string]any)
-	result, err := NewReiheEditResult(app, id)
+	result, err := NewReiheEditResult(app, e.Request.PathValue("id"))
 	if err != nil {
-		return engine.Response404(e, err, data)
+		return engine.Response404(e, err, map[string]any{})
 	}
-	if formdata != nil && result != nil && result.Series != nil {
-		title := strings.TrimSpace(formdata.Title)
-		status := strings.TrimSpace(formdata.Status)
-		applySeriesForm(result.Series, *formdata, title, status, nil)
+	if formdata != nil && result.Series != nil {
+		formdata.applyTo(result.Series)
 		if order, update, err := parseSeriesEntryOrderForm(formdata.EntryOrderMode, formdata.EntryOrder); err == nil && update {
 			result.HasCustomOrder = len(order) > 0
-			if len(order) > 0 {
-				if encoded, err := json.Marshal(order); err == nil {
-					result.EntryOrderJSON = string(encoded)
-				}
-			} else {
-				result.EntryOrderJSON = "[]"
-			}
+			result.EntryOrderJSON = marshalEntryOrderJSON(order)
 			dbmodels.SortEntriesForSeries(result.Entries, order)
 		}
 	}
-	data["result"] = result
-	data["error"] = message
-
-	req := templating.NewRequest(e)
-	data["csrf_token"] = req.Session().Token
-	data["cancel_url"] = cancelURLFromHeader(e)
-
-	return engine.Response200(e, p.Template, data, p.Layout)
-}
-
-type reiheDeletePayload struct {
-	CSRFToken string `json:"csrf_token"`
-}
-
-func (p *ReiheEditPage) POSTDelete(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		payload := reiheDeletePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
-		}
-
-		series, err := dbmodels.Series_MusenalmID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Reihe wurde nicht gefunden.",
-			})
-		}
-
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.DeleteSeries(tx, series, canonical.DeleteOptions{}, effects)
-		}); err != nil {
-			app.Logger().Error("Failed to delete series", "series_id", series.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Löschen fehlgeschlagen."),
-			})
-		}
-
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":  true,
-			"redirect": URL_REIHEN_REDIRECT,
-		})
-	}
-}
-
-func seriesNeighbors(app core.App, currentID string) (*dbmodels.Series, *dbmodels.Series, error) {
-	series := []*dbmodels.Series{}
-	if err := app.RecordQuery(dbmodels.SERIES_TABLE).All(&series); err != nil {
-		return nil, nil, err
-	}
-	if len(series) == 0 {
-		return nil, nil, nil
-	}
-	dbmodels.Sort_Series_Title(series)
-	for index, item := range series {
-		if item.Id != currentID {
-			continue
-		}
-		var prev *dbmodels.Series
-		var next *dbmodels.Series
-		if index > 0 {
-			prev = series[index-1]
-		}
-		if index+1 < len(series) {
-			next = series[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
-}
-
-func seriesMusenalmNeighbors(app core.App, currentID string) (*dbmodels.Series, *dbmodels.Series, error) {
-	series := []*dbmodels.Series{}
-	if err := app.RecordQuery(dbmodels.SERIES_TABLE).All(&series); err != nil {
-		return nil, nil, err
-	}
-	if len(series) == 0 {
-		return nil, nil, nil
-	}
-	sort.Slice(series, func(i, j int) bool {
-		return series[i].MusenalmID() < series[j].MusenalmID()
-	})
-	for index, item := range series {
-		if item.Id != currentID {
-			continue
-		}
-		var prev *dbmodels.Series
-		var next *dbmodels.Series
-		if index > 0 {
-			prev = series[index-1]
-		}
-		if index+1 < len(series) {
-			next = series[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
+	return renderEditPage(engine, e, p.Template, p.Layout, result, message, false)
 }
 
 func seriesContentsDetails(app core.App, entries []*dbmodels.Entry) ([]*dbmodels.Content, map[string]*dbmodels.Entry, map[string][]string, error) {
@@ -303,13 +216,10 @@ func seriesContentsDetails(app core.App, entries []*dbmodels.Entry) ([]*dbmodels
 		return []*dbmodels.Content{}, map[string]*dbmodels.Entry{}, map[string][]string{}, nil
 	}
 	entryMap := make(map[string]*dbmodels.Entry, len(entries))
-	for _, entry := range entries {
-		entryMap[entry.Id] = entry
-	}
-
 	contents := []*dbmodels.Content{}
 	typeMap := make(map[string][]string)
 	for _, entry := range entries {
+		entryMap[entry.Id] = entry
 		entryContents, err := dbmodels.Contents_Entry(app, entry.Id)
 		if err != nil {
 			return nil, nil, nil, err
@@ -319,7 +229,6 @@ func seriesContentsDetails(app core.App, entries []*dbmodels.Entry) ([]*dbmodels
 			typeMap[content.Id] = append(typeMap[content.Id], content.MusenalmType()...)
 		}
 	}
-
 	return contents, entryMap, typeMap, nil
 }
 
@@ -341,40 +250,49 @@ type reiheEditForm struct {
 	EntryOrder     string `form:"entry_order"`
 }
 
-func parseSeriesEntryOrderForm(mode string, rawJSON string) ([]string, bool, error) {
-	mode = strings.TrimSpace(mode)
-	if mode == "" {
-		return nil, false, nil
+func (f reiheEditForm) toInput(editorID string, entryOrder []string, updateEntryOrder bool) canonical.SeriesInput {
+	return canonical.SeriesInput{
+		Title:            f.Title,
+		Pseudonyms:       f.Pseudonyms,
+		Annotation:       f.Annotation,
+		References:       f.References,
+		Frequency:        f.Frequency,
+		Status:           f.Status,
+		Comment:          f.Comment,
+		EditorID:         editorID,
+		EntryOrder:       entryOrder,
+		UpdateEntryOrder: updateEntryOrder,
 	}
-	if mode == "default" {
-		return nil, true, nil
-	}
-	if mode != "custom" {
-		return nil, false, fmt.Errorf("ungültiger Sortiermodus")
-	}
-
-	rawJSON = strings.TrimSpace(rawJSON)
-	if rawJSON == "" {
-		return nil, true, nil
-	}
-	var ids []string
-	if err := json.Unmarshal([]byte(rawJSON), &ids); err != nil {
-		return nil, false, fmt.Errorf("ungültige Reihenfolge der Bände")
-	}
-	return dbmodels.NormalizeSeriesEntryOrder(ids, nil), true, nil
 }
 
-func applySeriesForm(series *dbmodels.Series, formdata reiheEditForm, title string, status string, user *dbmodels.FixedUser) {
-	series.SetTitle(title)
-	series.SetPseudonyms(strings.TrimSpace(formdata.Pseudonyms))
-	series.SetAnnotation(strings.TrimSpace(formdata.Annotation))
-	series.SetReferences(strings.TrimSpace(formdata.References))
-	series.SetFrequency(strings.TrimSpace(formdata.Frequency))
-	series.SetEditState(status)
-	series.SetComment(strings.TrimSpace(formdata.Comment))
-	if user != nil && !user.IsSuperuser {
-		editorID := user.Id
-		series.SetEditor(editorID)
+func (f reiheEditForm) applyTo(series *dbmodels.Series) {
+	series.SetTitle(strings.TrimSpace(f.Title))
+	series.SetPseudonyms(strings.TrimSpace(f.Pseudonyms))
+	series.SetAnnotation(strings.TrimSpace(f.Annotation))
+	series.SetReferences(strings.TrimSpace(f.References))
+	series.SetFrequency(strings.TrimSpace(f.Frequency))
+	series.SetEditState(strings.TrimSpace(f.Status))
+	series.SetComment(strings.TrimSpace(f.Comment))
+}
+
+func parseSeriesEntryOrderForm(mode string, rawJSON string) ([]string, bool, error) {
+	switch strings.TrimSpace(mode) {
+	case "":
+		return nil, false, nil
+	case "default":
+		return nil, true, nil
+	case "custom":
+		rawJSON = strings.TrimSpace(rawJSON)
+		if rawJSON == "" {
+			return nil, true, nil
+		}
+		var ids []string
+		if err := json.Unmarshal([]byte(rawJSON), &ids); err != nil {
+			return nil, false, fmt.Errorf("ungültige Reihenfolge der Bände")
+		}
+		return dbmodels.NormalizeSeriesEntryOrder(ids, nil), true, nil
+	default:
+		return nil, false, fmt.Errorf("ungültiger Sortiermodus")
 	}
 }
 
@@ -383,11 +301,10 @@ func (p *ReiheEditPage) POST(engine *templating.Engine, app core.App, ia pagemod
 		id := e.Request.PathValue("id")
 		req := templating.NewRequest(e)
 
-		formdata := reiheEditForm{}
+		var formdata reiheEditForm
 		if err := e.BindBody(&formdata); err != nil {
 			return p.renderError(engine, app, e, "Formulardaten ungültig.", nil)
 		}
-
 		if err := req.CheckCSRF(formdata.CSRFToken); err != nil {
 			return p.renderError(engine, app, e, err.Error(), &formdata)
 		}
@@ -403,76 +320,49 @@ func (p *ReiheEditPage) POST(engine *templating.Engine, app core.App, ia pagemod
 		}
 
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			editorID := req.EditorUserID()
-			return store.UpdateSeries(tx, series, canonical.SeriesInput{
-				Title:            formdata.Title,
-				Pseudonyms:       formdata.Pseudonyms,
-				Annotation:       formdata.Annotation,
-				References:       formdata.References,
-				Frequency:        formdata.Frequency,
-				Status:           formdata.Status,
-				Comment:          formdata.Comment,
-				EditorID:         editorID,
-				EntryOrder:       entryOrder,
-				UpdateEntryOrder: updateEntryOrder,
-			}, effects)
+			return store.UpdateSeries(tx, series, formdata.toInput(req.EditorUserID(), entryOrder, updateEntryOrder), effects)
 		}); err != nil {
 			app.Logger().Error("Failed to save series", "series_id", series.Id, "error", err)
 			return p.renderError(engine, app, e, canonicalErrorMessage(err, "Speichern fehlgeschlagen."), &formdata)
 		}
 
 		if strings.TrimSpace(formdata.SaveAction) == "view" {
-			redirect := fmt.Sprintf(URL_REIHE_VIEW_FORMAT, id)
-			return e.Redirect(http.StatusSeeOther, redirect)
+			return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_REIHE_VIEW_FORMAT, id))
 		}
 		setFlashSuccess(e, "Änderungen gespeichert.")
-		redirect := fmt.Sprintf(URL_REIHE_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_REIHE_EDIT_FORMAT, id))
 	}
 }
 
-func (p *ReiheEditPage) POSTStatus(app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
+func (p *ReiheEditPage) POSTNew(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
 		req := templating.NewRequest(e)
 
-		payload := statusUpdatePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
+		var formdata reiheEditForm
+		if err := e.BindBody(&formdata); err != nil {
+			return p.renderNew(engine, app, e, "Formulardaten ungültig.")
 		}
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		if err := req.CheckCSRF(formdata.CSRFToken); err != nil {
+			return p.renderNew(engine, app, e, err.Error())
 		}
 
-		series, err := dbmodels.Series_MusenalmID(app, id)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Reihe wurde nicht gefunden.",
-			})
-		}
-
+		var createdSeries *dbmodels.Series
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.UpdateSeriesStatus(tx, series, payload.Status, req.EditorUserID(), effects)
+			series, err := store.CreateSeries(tx, formdata.toInput(req.EditorUserID(), nil, false), effects)
+			if err != nil {
+				return err
+			}
+			createdSeries = series
+			return nil
 		}); err != nil {
-			app.Logger().Error("Failed to update series status", "series_id", series.Id, "error", err)
-			return e.JSON(canonicalHTTPStatus(err, http.StatusInternalServerError), map[string]any{
-				"error": canonicalErrorMessage(err, "Status konnte nicht gespeichert werden."),
-			})
+			app.Logger().Error("Failed to create series", "error", err)
+			return p.renderNew(engine, app, e, canonicalErrorMessage(err, "Speichern fehlgeschlagen."))
+		}
+		if createdSeries == nil {
+			return p.renderNew(engine, app, e, "Speichern fehlgeschlagen.")
 		}
 
-		freshSeries, freshErr := dbmodels.Series_MusenalmID(app, id)
-		if freshErr == nil && freshSeries != nil {
-			series = freshSeries
-		}
-
-		return e.JSON(http.StatusOK, map[string]any{
-			"success":     true,
-			"status":      series.EditState(),
-			"last_edited": series.Updated().Time().Format(time.RFC3339Nano),
-		})
+		setFlashSuccess(e, "Reihe erstellt.")
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_REIHE_EDIT_FORMAT, strconv.Itoa(createdSeries.MusenalmID())))
 	}
 }

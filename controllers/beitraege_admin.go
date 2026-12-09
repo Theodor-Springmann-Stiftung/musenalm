@@ -3,7 +3,6 @@ package controllers
 import (
 	"fmt"
 	"html"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -44,150 +43,35 @@ type BeitraegeAdminRow struct {
 	EditorName        string
 }
 
-type beitraegeFilterData struct {
-	Entries      []beitraegeLazyFilterOption
-	EntryLabels  map[string]string
-	Agents       []beitraegeLazyFilterOption
-	AgentLabels  map[string]string
-	Years        []int
-	YearLabels   map[string]string
-	Types        []string
-	TypeLabels   map[string]string
-	Statuses     []string
-	StatusLabels map[string]string
-	ScansLabels  map[string]string
-}
-
-type beitraegeLazyFilterOption struct {
-	Value       string
-	Label       string
-	Meta        string
-	MetaIsBadge bool
-}
-
-type beitraegeLazyFilterData struct {
-	Kind        string
-	Title       string
-	Placeholder string
-	SpinnerID   string
-	Options     []beitraegeLazyFilterOption
-}
-
 func init() {
-	bp := &BeitraegeAdminPage{
+	musapp.Register(&BeitraegeAdminPage{
 		StaticPage: pagemodels.StaticPage{
 			Name:     pagemodels.P_BEITRAEGE_NAME,
 			URL:      URL_BEITRAEGE_ADMIN,
 			Template: TEMPLATE_BEITRAEGE_ADMIN,
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
-	}
-	musapp.Register(bp)
+	})
 }
 
 func (p *BeitraegeAdminPage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
 	app := ia.Core()
 	rg := router.Group(URL_BEITRAEGE_ADMIN)
-	rg.GET("", p.handlePage(engine, app, ia))
-	rg.GET("results/", p.handleResults(engine, app, ia))
-	rg.GET("more/", p.handleMore(engine, app, ia))
-	rg.GET("filters/{kind}/", p.handleFilterOptions(engine, app, ia))
+	bindAdminListRoutes(rg, engine, adminListRouteSpec{
+		PageTemplate:    p.Template,
+		PageLayout:      p.Layout,
+		ResultsTemplate: URL_BEITRAEGE_RESULTS,
+		MoreTemplate:    TEMPLATE_BEITRAEGE_MORE,
+		FilterTemplate:  TEMPLATE_BEITRAEGE_FILTERS,
+		IncludeCountOOB: true,
+		BuildData: func(e *core.RequestEvent, req *templating.Request, showAggregated, includePageMeta bool) (map[string]any, error) {
+			return p.buildResultData(app, ia, e, req, showAggregated, includePageMeta)
+		},
+		BuildFilter: func(kind string) (*adminLazyFilterData, error) {
+			return buildBeitraegeLazyFilterData(app, ia, kind)
+		},
+	})
 	return nil
-}
-
-func (p *BeitraegeAdminPage) handlePage(engine *templating.Engine, app core.App, ia pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, ia, e, req, true, true)
-		if err != nil {
-			return engine.Response404(e, err, data)
-		}
-		data["include_count_oob"] = false
-		return engine.Response200(e, p.Template, data, adminPageLayout(e, p.Layout))
-	}
-}
-
-func (p *BeitraegeAdminPage) handleResults(engine *templating.Engine, app core.App, ia pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, ia, e, req, true, false)
-		if err != nil {
-			return engine.Response404(e, err, data)
-		}
-		data["include_count_oob"] = true
-		return engine.Response200(e, URL_BEITRAEGE_RESULTS, data, pagemodels.LAYOUT_FRAGMENT)
-	}
-}
-
-func (p *BeitraegeAdminPage) handleMore(engine *templating.Engine, app core.App, ia pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, ia, e, req, false, false)
-		if err != nil {
-			return engine.Response404(e, err, data)
-		}
-		data["include_count_oob"] = false
-
-		hasMore := "false"
-		if hasMoreVal, ok := data["has_more"].(bool); ok && hasMoreVal {
-			hasMore = "true"
-		}
-		e.Response.Header().Set("X-Has-More", hasMore)
-		if nextOffsetVal, ok := data["next_offset"].(int); ok {
-			e.Response.Header().Set("X-Next-Offset", strconv.Itoa(nextOffsetVal))
-		} else {
-			e.Response.Header().Set("X-Next-Offset", "0")
-		}
-		if currentCountVal, ok := data["current_count"].(int); ok {
-			e.Response.Header().Set("X-Current-Count", strconv.Itoa(currentCountVal))
-		} else {
-			e.Response.Header().Set("X-Current-Count", "0")
-		}
-		if totalCountVal, ok := data["total_count"].(int); ok {
-			e.Response.Header().Set("X-Total-Count", strconv.Itoa(totalCountVal))
-		} else {
-			e.Response.Header().Set("X-Total-Count", "0")
-		}
-
-		return engine.Response200(e, TEMPLATE_BEITRAEGE_MORE, data, pagemodels.LAYOUT_FRAGMENT)
-	}
-}
-
-func (p *BeitraegeAdminPage) handleFilterOptions(engine *templating.Engine, app core.App, ia pagemodels.IApp) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			return e.Redirect(303, URL_LOGIN)
-		}
-
-		data, err := buildBeitraegeLazyFilterData(app, ia, e.Request.PathValue("kind"))
-		if err != nil {
-			return engine.Response404(e, err, nil)
-		}
-
-		return engine.Response200(e, TEMPLATE_BEITRAEGE_FILTERS, map[string]any{
-			"Kind":        data.Kind,
-			"Title":       data.Title,
-			"Placeholder": data.Placeholder,
-			"SpinnerID":   data.SpinnerID,
-			"Options":     data.Options,
-		}, pagemodels.LAYOUT_FRAGMENT)
-	}
 }
 
 func (p *BeitraegeAdminPage) buildResultData(app core.App, ia pagemodels.IApp, e *core.RequestEvent, req *templating.Request, showAggregated bool, includePageMeta bool) (data map[string]any, err error) {
@@ -202,12 +86,7 @@ func (p *BeitraegeAdminPage) buildResultData(app core.App, ia pagemodels.IApp, e
 		return data, fmt.Errorf("unexpected app type %T", ia)
 	}
 
-	offset := 0
-	if offsetStr := strings.TrimSpace(e.Request.URL.Query().Get("offset")); offsetStr != "" {
-		if value, convErr := strconv.Atoi(offsetStr); convErr == nil && value >= 0 {
-			offset = value
-		}
-	}
+	offset := parseAdminOffsetParam(e)
 	sortField := strings.ToLower(strings.TrimSpace(e.Request.URL.Query().Get("sort")))
 	switch sortField {
 	case "title", "year":
@@ -629,45 +508,6 @@ func buildBeitraegeSelectedFilterLabelsCached(displayApp *musapp.App, entriesMap
 	return labels
 }
 
-func loadAdminBeitraegeContents(app core.App, contentIDs map[string]struct{}) ([]*dbmodels.Content, error) {
-	switch {
-	case contentIDs != nil && len(contentIDs) == 0:
-		return []*dbmodels.Content{}, nil
-	case contentIDs != nil:
-		return dbmodels.Contents_IDs(app, anySliceFromStringSet(contentIDs))
-	default:
-		contents := []*dbmodels.Content{}
-		if err := app.RecordQuery(dbmodels.CONTENTS_TABLE).All(&contents); err != nil {
-			return nil, err
-		}
-		return contents, nil
-	}
-}
-
-func loadAdminBeitraegeContentsForEntries(app core.App, entryIDs []string) ([]*dbmodels.Content, error) {
-	if len(entryIDs) == 0 {
-		return []*dbmodels.Content{}, nil
-	}
-
-	contents := []*dbmodels.Content{}
-	ids := make([]any, 0, len(entryIDs))
-	for _, entryID := range entryIDs {
-		if entryID != "" {
-			ids = append(ids, entryID)
-		}
-	}
-	if len(ids) == 0 {
-		return []*dbmodels.Content{}, nil
-	}
-
-	if err := app.RecordQuery(dbmodels.CONTENTS_TABLE).
-		Where(dbx.HashExp{dbmodels.ENTRIES_TABLE: ids}).
-		All(&contents); err != nil {
-		return nil, err
-	}
-	return contents, nil
-}
-
 func parseAdminBeitraegeYear(year string) (int, bool) {
 	trimmed := strings.TrimSpace(year)
 	if trimmed == "" {
@@ -725,67 +565,6 @@ func selectBeitraegeOrderedEntries(sortedEntries map[string][]*dbmodels.Entry, a
 	}
 }
 
-func loadBeitraegeFilterData(app core.App, ia pagemodels.IApp) (*beitraegeFilterData, error) {
-	cacheInterface, err := ia.GetBaendeCache()
-	if err != nil {
-		return nil, err
-	}
-
-	displayApp, ok := ia.(*musapp.App)
-	if !ok {
-		return nil, fmt.Errorf("unexpected app type %T", ia)
-	}
-	summaryCache, err := displayApp.EnsureEntrySummaryCache()
-	if err != nil {
-		return nil, err
-	}
-	agentCache, err := displayApp.EnsureContentAgentOrderCache()
-	if err != nil {
-		return nil, err
-	}
-
-	allEntries, ok := cacheInterface.GetEntries().([]*dbmodels.Entry)
-	if !ok {
-		return nil, fmt.Errorf("failed to get entries from cache")
-	}
-	sortedEntriesMap, ok := cacheInterface.GetSortedEntries().(map[string][]*dbmodels.Entry)
-	if !ok {
-		return nil, fmt.Errorf("failed to get sorted entries from cache")
-	}
-	agentOptions, agentLabels, err := buildBaendeAgentOptions(app, displayApp, agentCache.IDs)
-	if err != nil {
-		return nil, err
-	}
-
-	types := append([]string(nil), dbmodels.MUSENALM_TYPE_VALUES...)
-
-	typeLabels := make(map[string]string, len(types))
-	for _, typ := range types {
-		typeLabels[typ] = typ
-	}
-
-	data := &beitraegeFilterData{
-		Entries:     buildBeitraegeEntryOptions(filterEntriesWithContents(selectBaendeSortedEntries(sortedEntriesMap, "title"), summaryCache)),
-		EntryLabels: buildBeitraegeEntryLabelMap(allEntries),
-		Agents:      toBeitraegeFilterOptions(agentOptions),
-		AgentLabels: agentLabels,
-		Years:       buildYearFilters(allEntries),
-		YearLabels:  buildYearLabelMap(allEntries),
-		Types:       types,
-		TypeLabels:  typeLabels,
-		Statuses:    []string{"Unknown", "ToDo", "Review", "Edited"},
-		StatusLabels: map[string]string{
-			"Unknown": "Unbekannt",
-			"ToDo":    "Zu erledigen",
-			"Review":  "Überprüfen",
-			"Edited":  "Erfasst",
-		},
-		ScansLabels: map[string]string{"with": "Mit Scans", "without": "Ohne Scans"},
-	}
-
-	return data, nil
-}
-
 func filterEntriesWithContents(entries []*dbmodels.Entry, summaryCache *musapp.EntrySummaryCache) []*dbmodels.Entry {
 	if len(entries) == 0 || summaryCache == nil {
 		return entries
@@ -803,7 +582,7 @@ func filterEntriesWithContents(entries []*dbmodels.Entry, summaryCache *musapp.E
 	return filtered
 }
 
-func buildBeitraegeLazyFilterData(app core.App, ia pagemodels.IApp, kind string) (*beitraegeLazyFilterData, error) {
+func buildBeitraegeLazyFilterData(app core.App, ia pagemodels.IApp, kind string) (*adminLazyFilterData, error) {
 	displayApp, ok := ia.(*musapp.App)
 	if !ok {
 		return nil, fmt.Errorf("unexpected app type %T", ia)
@@ -820,7 +599,7 @@ func buildBeitraegeLazyFilterData(app core.App, ia pagemodels.IApp, kind string)
 			return nil, err
 		}
 		options := buildBeitraegeEntryOptions(filterEntriesWithContents(selectBaendeSortedEntries(cache.SortedEntries, "title"), summaryCache))
-		return &beitraegeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Almanach",
 			Placeholder: "Almanache filtern...",
@@ -836,49 +615,21 @@ func buildBeitraegeLazyFilterData(app core.App, ia pagemodels.IApp, kind string)
 		if err != nil {
 			return nil, err
 		}
-		return &beitraegeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Person",
 			Placeholder: "Personen filtern...",
 			SpinnerID:   "beitraege-person-spinner",
-			Options:     toBeitraegeFilterOptions(agentOptions),
+			Options:     agentOptions,
 		}, nil
 	case "year":
-		cache, err := displayApp.EnsureBaendeCache()
-		if err != nil {
-			return nil, err
-		}
-		years := cache.Years
-		if len(years) == 0 && len(cache.Entries) > 0 {
-			years = buildYearFilters(cache.Entries)
-		}
-		options := make([]beitraegeLazyFilterOption, 0, len(years))
-		for _, year := range years {
-			label := strconv.Itoa(year)
-			if year == 0 {
-				label = "ohne Jahr"
-			}
-			options = append(options, beitraegeLazyFilterOption{
-				Value: strconv.Itoa(year),
-				Label: label,
-			})
-		}
-		return &beitraegeLazyFilterData{
-			Kind:        kind,
-			Title:       "Jahr",
-			Placeholder: "Jahre filtern...",
-			SpinnerID:   "beitraege-year-spinner",
-			Options:     options,
-		}, nil
+		return buildAdminYearLazyFilter(displayApp, "beitraege-year-spinner")
 	case "type":
-		options := make([]beitraegeLazyFilterOption, 0, len(dbmodels.MUSENALM_TYPE_VALUES))
+		options := make([]adminLazyFilterOption, 0, len(dbmodels.MUSENALM_TYPE_VALUES))
 		for _, typ := range dbmodels.MUSENALM_TYPE_VALUES {
-			options = append(options, beitraegeLazyFilterOption{
-				Value: typ,
-				Label: typ,
-			})
+			options = append(options, adminLazyFilterOption{Value: typ, Label: typ})
 		}
-		return &beitraegeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Typ",
 			Placeholder: "Typen filtern...",
@@ -886,14 +637,11 @@ func buildBeitraegeLazyFilterData(app core.App, ia pagemodels.IApp, kind string)
 			Options:     options,
 		}, nil
 	case "status":
-		options := make([]beitraegeLazyFilterOption, 0, len(adminBeitraegeStatuses))
+		options := make([]adminLazyFilterOption, 0, len(adminBeitraegeStatuses))
 		for _, status := range adminBeitraegeStatuses {
-			options = append(options, beitraegeLazyFilterOption{
-				Value: status,
-				Label: adminBeitraegeStatusLabels[status],
-			})
+			options = append(options, adminLazyFilterOption{Value: status, Label: adminBeitraegeStatusLabels[status]})
 		}
-		return &beitraegeLazyFilterData{
+		return &adminLazyFilterData{
 			Kind:        kind,
 			Title:       "Status",
 			Placeholder: "Status filtern...",
@@ -905,18 +653,8 @@ func buildBeitraegeLazyFilterData(app core.App, ia pagemodels.IApp, kind string)
 	}
 }
 
-func mapByAgentID(agents []*dbmodels.Agent) map[string]*dbmodels.Agent {
-	result := make(map[string]*dbmodels.Agent, len(agents))
-	for _, agent := range agents {
-		if agent != nil {
-			result[agent.Id] = agent
-		}
-	}
-	return result
-}
-
-func buildBeitraegeEntryOptions(entries []*dbmodels.Entry) []beitraegeLazyFilterOption {
-	options := make([]beitraegeLazyFilterOption, 0, len(entries))
+func buildBeitraegeEntryOptions(entries []*dbmodels.Entry) []adminLazyFilterOption {
+	options := make([]adminLazyFilterOption, 0, len(entries))
 	for _, entry := range entries {
 		if entry == nil {
 			continue
@@ -925,143 +663,13 @@ func buildBeitraegeEntryOptions(entries []*dbmodels.Entry) []beitraegeLazyFilter
 		if label == "" {
 			label = fmt.Sprintf("Band %d", entry.MusenalmID())
 		}
-		options = append(options, beitraegeLazyFilterOption{
+		options = append(options, adminLazyFilterOption{
 			Value: entry.Id,
 			Label: label,
 			Meta:  fmt.Sprintf("Alm %d", entry.MusenalmID()),
 		})
 	}
 	return options
-}
-
-func toBeitraegeFilterOptions(options []baendeLazyFilterOption) []beitraegeLazyFilterOption {
-	converted := make([]beitraegeLazyFilterOption, 0, len(options))
-	for _, option := range options {
-		converted = append(converted, beitraegeLazyFilterOption{
-			Value:       option.Value,
-			Label:       option.Label,
-			Meta:        option.Meta,
-			MetaIsBadge: option.MetaIsBadge,
-		})
-	}
-	return converted
-}
-
-func buildBeitraegeEntryLabelMap(entries []*dbmodels.Entry) map[string]string {
-	result := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		label := strings.TrimSpace(entry.PreferredTitle())
-		if label == "" {
-			label = fmt.Sprintf("Band %d", entry.MusenalmID())
-		}
-		result[entry.Id] = label
-	}
-	return result
-}
-
-func buildBeitraegeSelectedFilterLabels(app core.App, entryFilter, year, person, contentType, status, scans string) map[string]string {
-	labels := map[string]string{
-		"entry":  "",
-		"year":   "",
-		"person": "",
-		"type":   "",
-		"status": "",
-		"scans":  "",
-	}
-
-	if entryFilter != "" {
-		if entry, err := dbmodels.Entries_ID(app, entryFilter); err == nil && entry != nil {
-			if title := strings.TrimSpace(entry.PreferredTitle()); title != "" {
-				labels["entry"] = title
-			} else {
-				labels["entry"] = fmt.Sprintf("Band %d", entry.MusenalmID())
-			}
-		} else {
-			labels["entry"] = entryFilter
-		}
-	}
-	if year != "" {
-		if year == "0" {
-			labels["year"] = "ohne Jahr"
-		} else {
-			labels["year"] = year
-		}
-	}
-	if person != "" {
-		if agent, err := dbmodels.Agents_ID(app, person); err == nil && agent != nil {
-			labels["person"] = agent.Name()
-		} else {
-			labels["person"] = person
-		}
-	}
-	if contentType != "" {
-		labels["type"] = contentType
-	}
-	if status != "" {
-		labels["status"] = adminBeitraegeStatusLabel(status)
-	}
-	if scans != "" {
-		switch scans {
-		case "with":
-			labels["scans"] = "Mit Scans"
-		case "without":
-			labels["scans"] = "Ohne Scans"
-		default:
-			labels["scans"] = scans
-		}
-	}
-
-	return labels
-}
-
-func adminBeitraegeMatchingContentIDs(app core.App, search, person, contentType, status string) (map[string]struct{}, bool, error) {
-	allowedIDs := []map[string]struct{}{}
-	searchWasFTS := false
-
-	if search != "" {
-		searchIDs, wasFTS, err := searchAdminContentIDs(app, search)
-		if err != nil {
-			return nil, false, err
-		}
-		allowedIDs = append(allowedIDs, searchIDs)
-		searchWasFTS = wasFTS
-	}
-
-	if person != "" {
-		rels, err := dbmodels.RContentsAgents_Agent(app, person)
-		if err != nil {
-			return nil, false, err
-		}
-		personIDs := make(map[string]struct{}, len(rels))
-		for _, rel := range rels {
-			if rel == nil || rel.Content() == "" {
-				continue
-			}
-			personIDs[rel.Content()] = struct{}{}
-		}
-		allowedIDs = append(allowedIDs, personIDs)
-	}
-
-	if contentType != "" {
-		typeIDs, err := adminBeitraegeContentIDsByType(app, contentType)
-		if err != nil {
-			return nil, false, err
-		}
-		allowedIDs = append(allowedIDs, typeIDs)
-	}
-
-	if status != "" {
-		statusIDs, err := adminBeitraegeContentIDsByStatus(app, status)
-		if err != nil {
-			return nil, false, err
-		}
-		allowedIDs = append(allowedIDs, statusIDs)
-	}
-
-	return applyAllowedIDs(allowedIDs...), searchWasFTS, nil
 }
 
 func searchAdminContentIDs(app core.App, search string) (map[string]struct{}, bool, error) {
@@ -1116,51 +724,6 @@ func searchAdminContentIDs(app core.App, search string) (map[string]struct{}, bo
 	return result, len(hits) > 0, nil
 }
 
-func adminBeitraegeContentIDsByType(app core.App, contentType string) (map[string]struct{}, error) {
-	rows := []struct {
-		ID string `db:"id"`
-	}{}
-	if err := app.RecordQuery(dbmodels.CONTENTS_TABLE).
-		Select(dbmodels.ID_FIELD).
-		Where(dbx.NewExp(
-			dbmodels.MUSENALM_INHALTE_TYPE_FIELD+" = {:type} OR (json_valid("+dbmodels.MUSENALM_INHALTE_TYPE_FIELD+") = 1 AND EXISTS (SELECT 1 FROM json_each("+dbmodels.MUSENALM_INHALTE_TYPE_FIELD+") WHERE value = {:type}))",
-			dbx.Params{"type": strings.TrimSpace(contentType)},
-		)).
-		All(&rows); err != nil {
-		return nil, err
-	}
-
-	result := make(map[string]struct{}, len(rows))
-	for _, row := range rows {
-		if row.ID == "" {
-			continue
-		}
-		result[row.ID] = struct{}{}
-	}
-	return result, nil
-}
-
-func adminBeitraegeContentIDsByStatus(app core.App, status string) (map[string]struct{}, error) {
-	rows := []struct {
-		ID string `db:"id"`
-	}{}
-	if err := app.RecordQuery(dbmodels.CONTENTS_TABLE).
-		Select(dbmodels.ID_FIELD).
-		Where(dbx.HashExp{dbmodels.EDITSTATE_FIELD: strings.TrimSpace(status)}).
-		All(&rows); err != nil {
-		return nil, err
-	}
-
-	result := make(map[string]struct{}, len(rows))
-	for _, row := range rows {
-		if row.ID == "" {
-			continue
-		}
-		result[row.ID] = struct{}{}
-	}
-	return result, nil
-}
-
 func adminBeitraegeStatusLabel(status string) string {
 	switch strings.TrimSpace(status) {
 	case "Unknown":
@@ -1176,33 +739,6 @@ func adminBeitraegeStatusLabel(status string) string {
 	default:
 		return strings.TrimSpace(status)
 	}
-}
-
-func adminBeitraegePageBounds(hits []string, groupedContents map[string][]*dbmodels.Content, pageSize int) []int {
-	if len(hits) == 0 {
-		return []int{0}
-	}
-
-	bounds := []int{0}
-	currentCount := 0
-	for i, hit := range hits {
-		groupSize := len(groupedContents[hit])
-		if currentCount > 0 && currentCount+groupSize > pageSize {
-			bounds = append(bounds, i)
-			currentCount = 0
-		}
-		currentCount += groupSize
-		if groupSize >= pageSize {
-			if bounds[len(bounds)-1] != i+1 {
-				bounds = append(bounds, i+1)
-			}
-			currentCount = 0
-		}
-	}
-	if bounds[len(bounds)-1] != len(hits) {
-		bounds = append(bounds, len(hits))
-	}
-	return bounds
 }
 
 func adminBeitraegeCountBounds(hits []string, counts map[string]int, pageSize int) []int {
@@ -1233,14 +769,6 @@ func adminBeitraegeCountBounds(hits []string, counts map[string]int, pageSize in
 		bounds = append(bounds, len(hits))
 	}
 	return bounds
-}
-
-func adminBeitraegeCountContents(hits []string, groupedContents map[string][]*dbmodels.Content) int {
-	count := 0
-	for _, hit := range hits {
-		count += len(groupedContents[hit])
-	}
-	return count
 }
 
 func adminBeitraegeCountEntries(hits []string, counts map[string]int) int {

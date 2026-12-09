@@ -29,7 +29,7 @@ const (
 
 type SearchParameters struct {
 	Parameters
-	Sort string // year, entry,
+	Sort string // year, entry, series
 
 	Annotations bool
 	Persons     bool
@@ -57,408 +57,232 @@ type SearchParameters struct {
 }
 
 func NewSearchParameters(e *core.RequestEvent, p Parameters) (*SearchParameters, error) {
-	almstring := e.Request.URL.Query().Get(SEARCH_PARAM_ALM_NR + "string")
-	title := e.Request.URL.Query().Get(SEARCH_PARAM_TITLE) == "on"
-	titlestring := e.Request.URL.Query().Get(SEARCH_PARAM_TITLE + "string")
-	persons := e.Request.URL.Query().Get(SEARCH_PARAM_PERSONS) == "on"
-	personsstring := e.Request.URL.Query().Get(SEARCH_PARAM_PERSONS + "string")
-	annotations := e.Request.URL.Query().Get(SEARCH_PARAM_ANNOTATIONS) == "on"
-	annotationsstring := e.Request.URL.Query().Get(SEARCH_PARAM_ANNOTATIONS + "string")
-	year := e.Request.URL.Query().Get(SEARCH_PARAM_YEAR) == "on"
+	q := e.Request.URL.Query()
+	flag := func(name string) bool { return q.Get(name) == "on" }
+	str := func(name string) string { return q.Get(name + "string") }
 
-	yearstring := e.Request.URL.Query().Get(SEARCH_PARAM_YEAR + "string")
-	typestring := e.Request.URL.Query().Get(BEITRAEGE_PARAM_TYPE + "string")
-
-	series := e.Request.URL.Query().Get(BAENDE_PARAM_SERIES) == "on"
-	seriesstring := e.Request.URL.Query().Get(BAENDE_PARAM_SERIES + "string")
-	places := e.Request.URL.Query().Get(BAENDE_PARAM_PLACES) == "on"
-	placesstring := e.Request.URL.Query().Get(BAENDE_PARAM_PLACES + "string")
-	refs := e.Request.URL.Query().Get(BAENDE_PARAM_REFS) == "on"
-
-	refss := strings.TrimSpace(e.Request.URL.Query().Get("refsstring"))
-	if refss == "" {
-		refss = strings.TrimSpace(e.Request.URL.Query().Get(BAENDE_PARAM_REFS + "string"))
+	refsStr := strings.TrimSpace(q.Get("refsstring"))
+	if refsStr == "" {
+		refsStr = strings.TrimSpace(str(BAENDE_PARAM_REFS))
 	}
 
-	incipit := e.Request.URL.Query().Get(BEITRAEGE_PARAM_INCIPT) == "on"
-	incipitstring := e.Request.URL.Query().Get(BEITRAEGE_PARAM_INCIPT + "string")
-	entry := e.Request.URL.Query().Get(BEITRAEGE_PARAM_ENTRY) == "on"
-	entrystring := e.Request.URL.Query().Get(BEITRAEGE_PARAM_ENTRY + "string")
-
-	sort := e.Request.URL.Query().Get("sort")
-	if sort == "" {
-		sort = "year"
+	sortBy := q.Get("sort")
+	if sortBy == "" {
+		sortBy = "year"
 	}
 
-	page := e.Request.URL.Query().Get("page")
-	pageint := 1
-	if page != "" {
-		if parsed, err := strconv.Atoi(page); err == nil && parsed >= 1 {
-			pageint = parsed
-		}
+	page := 1
+	if parsed, err := strconv.Atoi(q.Get("page")); err == nil && parsed >= 1 {
+		page = parsed
 	}
 
 	return &SearchParameters{
 		Parameters: p,
-		Sort:       sort,
-		Page:       pageint,
+		Sort:       sortBy,
+		Page:       page,
 
-		// INFO: Common parameters
-		Title:       title,
-		Persons:     persons,
-		Annotations: annotations,
-		Year:        year,
+		Title:       flag(SEARCH_PARAM_TITLE),
+		Persons:     flag(SEARCH_PARAM_PERSONS),
+		Annotations: flag(SEARCH_PARAM_ANNOTATIONS),
+		Year:        flag(SEARCH_PARAM_YEAR),
+		Places:      flag(BAENDE_PARAM_PLACES),
+		Refs:        flag(BAENDE_PARAM_REFS),
+		Series:      flag(BAENDE_PARAM_SERIES),
+		Entry:       flag(BEITRAEGE_PARAM_ENTRY),
+		Incipit:     flag(BEITRAEGE_PARAM_INCIPT),
 
-		// INFO: Baende parameters
-		Places: places,
-		Refs:   refs,
-		Series: series,
-
-		// INFO: Beitraege parameters
-		Entry:   entry,
-		Incipit: incipit,
-
-		// INFO: Expanded search
-		AlmString:         almstring,
-		TitleString:       titlestring,
-		SeriesString:      seriesstring,
-		PersonsString:     personsstring,
-		PlacesString:      placesstring,
-		RefsString:        refss,
-		AnnotationsString: annotationsstring,
-		YearString:        yearstring,
-		EntryString:       entrystring,
-		IncipitString:     incipitstring,
-		TypeString:        typestring,
+		AlmString:         str(SEARCH_PARAM_ALM_NR),
+		TitleString:       str(SEARCH_PARAM_TITLE),
+		SeriesString:      str(BAENDE_PARAM_SERIES),
+		PersonsString:     str(SEARCH_PARAM_PERSONS),
+		PlacesString:      str(BAENDE_PARAM_PLACES),
+		RefsString:        refsStr,
+		AnnotationsString: str(SEARCH_PARAM_ANNOTATIONS),
+		YearString:        str(SEARCH_PARAM_YEAR),
+		EntryString:       str(BEITRAEGE_PARAM_ENTRY),
+		IncipitString:     str(BEITRAEGE_PARAM_INCIPT),
+		TypeString:        str(BEITRAEGE_PARAM_TYPE),
 	}, nil
 }
 
-func (p SearchParameters) AllSearchTermsBaende() string {
+func (p SearchParameters) collectTerms(parts ...string) string {
 	res := []string{}
-	res = append(res, p.includedParams(p.Query)...)
-	res = append(res, p.includedParams(p.AnnotationsString)...)
-	res = append(res, p.includedParams(p.PersonsString)...)
-	res = append(res, p.includedParams(p.TitleString)...)
-	res = append(res, p.includedParams(p.SeriesString)...)
-	res = append(res, p.includedParams(p.PlacesString)...)
-	res = append(res, p.includedParams(p.RefsString)...)
-	res = append(res, p.includedParams(p.YearString)...)
-	res = append(res, p.AlmString)
+	for _, part := range parts {
+		que := dbmodels.NormalizeQuery(part)
+		res = append(res, que.Include...)
+		res = append(res, que.UnsafeI...)
+	}
 	return strings.Join(res, " ")
+}
+
+func (p SearchParameters) AllSearchTermsBaende() string {
+	terms := p.collectTerms(p.Query, p.AnnotationsString, p.PersonsString, p.TitleString, p.SeriesString, p.PlacesString, p.RefsString, p.YearString)
+	if terms == "" {
+		return p.AlmString
+	}
+	return terms + " " + p.AlmString
 }
 
 func (p SearchParameters) AllSearchTermsBeitraege() string {
-	res := []string{}
-	res = append(res, p.includedParams(p.Query)...)
-	res = append(res, p.includedParams(p.AnnotationsString)...)
-	res = append(res, p.includedParams(p.PersonsString)...)
-	res = append(res, p.includedParams(p.TitleString)...)
-	res = append(res, p.includedParams(p.YearString)...)
-	res = append(res, p.includedParams(p.EntryString)...)
-	res = append(res, p.includedParams(p.IncipitString)...)
-	res = append(res, p.includedParams(p.TypeString)...)
-	return strings.Join(res, " ")
-}
-
-func (p SearchParameters) includedParams(q string) []string {
-	res := []string{}
-	que := dbmodels.NormalizeQuery(q)
-	res = append(res, que.Include...)
-	res = append(res, que.UnsafeI...)
-	return res
+	return p.collectTerms(p.Query, p.AnnotationsString, p.PersonsString, p.TitleString, p.YearString, p.EntryString, p.IncipitString, p.TypeString)
 }
 
 func (p SearchParameters) SortToQueryParams() string {
 	return fmt.Sprintf("&sort=%s", p.Sort)
 }
 
-func (p SearchParameters) ToQueryParamsBeitraege() string {
-	vals := url.Values{}
+type queryFlagSpec struct {
+	name string
+	on   bool
+}
 
+type queryStringSpec struct {
+	name string
+	val  string
+}
+
+func (p SearchParameters) encodeSearchQuery(flags []queryFlagSpec, strs []queryStringSpec) string {
+	vals := url.Values{}
 	if p.Extended {
 		vals.Set("extended", "true")
 	}
-
 	if p.AlmString != "" {
 		vals.Set(SEARCH_PARAM_ALM_NR+"string", p.AlmString)
 	}
-
 	if p.Query != "" {
 		vals.Set("q", p.Query)
-
-		if p.Title {
-			vals.Set("title", "on")
-		}
-		if p.Persons {
-			vals.Set("persons", "on")
-		}
-		if p.Annotations {
-			vals.Set("annotations", "on")
-		}
-		if p.Year {
-			vals.Set("year", "on")
-		}
-		if p.Entry {
-			vals.Set("entry", "on")
-		}
-		if p.Incipit {
-			vals.Set("incipit", "on")
+		for _, f := range flags {
+			if f.on {
+				vals.Set(f.name, "on")
+			}
 		}
 	}
-
-	if p.YearString != "" {
-		vals.Set("yearstring", p.YearString)
+	for _, s := range strs {
+		if s.val != "" {
+			vals.Set(s.name, s.val)
+		}
 	}
-	if p.AnnotationsString != "" {
-		vals.Set("annotationsstring", p.AnnotationsString)
-	}
-	if p.PersonsString != "" {
-		vals.Set("personsstring", p.PersonsString)
-	}
-	if p.TitleString != "" {
-		vals.Set("titlestring", p.TitleString)
-	}
-	if p.EntryString != "" {
-		vals.Set("entrystring", p.EntryString)
-	}
-	if p.IncipitString != "" {
-		vals.Set("incipitstring", p.IncipitString)
-	}
-	if p.TypeString != "" {
-		vals.Set("typestring", p.TypeString)
-	}
-
 	return "?" + vals.Encode()
+}
+
+func (p SearchParameters) ToQueryParamsBeitraege() string {
+	return p.encodeSearchQuery(
+		[]queryFlagSpec{
+			{"title", p.Title}, {"persons", p.Persons}, {"annotations", p.Annotations},
+			{"year", p.Year}, {"entry", p.Entry}, {"incipit", p.Incipit},
+		},
+		[]queryStringSpec{
+			{"yearstring", p.YearString}, {"annotationsstring", p.AnnotationsString},
+			{"personsstring", p.PersonsString}, {"titlestring", p.TitleString},
+			{"entrystring", p.EntryString}, {"incipitstring", p.IncipitString},
+			{"typestring", p.TypeString},
+		},
+	)
 }
 
 func (p SearchParameters) ToQueryParamsBaende() string {
-	vals := url.Values{}
+	return p.encodeSearchQuery(
+		[]queryFlagSpec{
+			{"title", p.Title}, {"persons", p.Persons}, {"annotations", p.Annotations},
+			{"series", p.Series}, {"places", p.Places}, {"references", p.Refs}, {"year", p.Year},
+		},
+		[]queryStringSpec{
+			{"yearstring", p.YearString}, {"annotationsstring", p.AnnotationsString},
+			{"personsstring", p.PersonsString}, {"titlestring", p.TitleString},
+			{"seriesstring", p.SeriesString}, {"placesstring", p.PlacesString},
+			{"refsstring", p.RefsString},
+		},
+	)
+}
 
-	if p.Extended {
-		vals.Set("extended", "true")
-	}
-
-	if p.AlmString != "" {
-		vals.Set(SEARCH_PARAM_ALM_NR+"string", p.AlmString)
-	}
-
-	if p.Query != "" {
-		vals.Set("q", p.Query)
-
-		if p.Title {
-			vals.Set("title", "on")
-		}
-		if p.Persons {
-			vals.Set("persons", "on")
-		}
-		if p.Annotations {
-			vals.Set("annotations", "on")
-		}
-		if p.Series {
-			vals.Set("series", "on")
-		}
-		if p.Places {
-			vals.Set("places", "on")
-		}
-		if p.Refs {
-			vals.Set("references", "on")
-		}
-		if p.Year {
-			vals.Set("year", "on")
+func anyNonEmpty(values ...string) bool {
+	for _, v := range values {
+		if v != "" {
+			return true
 		}
 	}
-
-	if p.YearString != "" {
-		vals.Set("yearstring", p.YearString)
-	}
-	if p.AnnotationsString != "" {
-		vals.Set("annotationsstring", p.AnnotationsString)
-	}
-	if p.PersonsString != "" {
-		vals.Set("personsstring", p.PersonsString)
-	}
-	if p.TitleString != "" {
-		vals.Set("titlestring", p.TitleString)
-	}
-	if p.SeriesString != "" {
-		vals.Set("seriesstring", p.SeriesString)
-	}
-	if p.PlacesString != "" {
-		vals.Set("placesstring", p.PlacesString)
-	}
-	if p.RefsString != "" {
-		vals.Set("refsstring", p.RefsString)
-	}
-
-	return "?" + vals.Encode()
+	return false
 }
 
 func (p SearchParameters) IsBeitraegeSearch() bool {
-	return p.Collection == "beitraege" && (p.Query != "" || p.TypeString != "" || p.AlmString != "" || p.AnnotationsString != "" || p.PersonsString != "" || p.TitleString != "" || p.YearString != "" || p.EntryString != "" || p.IncipitString != "")
+	return p.Collection == "beitraege" && anyNonEmpty(
+		p.Query, p.TypeString, p.AlmString, p.AnnotationsString, p.PersonsString,
+		p.TitleString, p.YearString, p.EntryString, p.IncipitString,
+	)
 }
 
 func (p SearchParameters) IsBaendeSearch() bool {
-	return p.Collection == "baende" && (p.Query != "" || p.AlmString != "" || p.AnnotationsString != "" || p.PersonsString != "" || p.TitleString != "" || p.SeriesString != "" || p.PlacesString != "" || p.RefsString != "" || p.YearString != "")
+	return p.Collection == "baende" && anyNonEmpty(
+		p.Query, p.AlmString, p.AnnotationsString, p.PersonsString, p.TitleString,
+		p.SeriesString, p.PlacesString, p.RefsString, p.YearString,
+	)
+}
+
+type ftsFieldGroup struct {
+	flag   bool
+	strVal string
+	fields []string
+}
+
+func buildFTSFieldSet(query string, groups []ftsFieldGroup) []dbmodels.FTS5QueryRequest {
+	ret := []dbmodels.FTS5QueryRequest{}
+	if query != "" {
+		anyFlag := false
+		for _, g := range groups {
+			if g.flag {
+				anyFlag = true
+				break
+			}
+		}
+		fields := []string{}
+		for _, g := range groups {
+			if !anyFlag || g.flag {
+				fields = append(fields, g.fields...)
+			}
+		}
+		ret = append(ret, dbmodels.IntoQueryRequests(fields, dbmodels.NormalizeQuery(query))...)
+	}
+	for _, g := range groups {
+		if g.strVal != "" {
+			ret = append(ret, dbmodels.IntoQueryRequests(g.fields, dbmodels.NormalizeQuery(g.strVal))...)
+		}
+	}
+	return ret
 }
 
 func (p SearchParameters) FieldSetBeitraege() []dbmodels.FTS5QueryRequest {
-	ret := []dbmodels.FTS5QueryRequest{}
-	if p.Query != "" {
-		allFields := !p.Title && !p.Persons && !p.Annotations && !p.Year && !p.Entry && !p.Incipit
-		fields := []string{}
-		if allFields || p.Title {
-			fields = append(fields, dbmodels.PREFERRED_TITLE_FIELD, dbmodels.TITLE_STMT_FIELD, dbmodels.SUBTITLE_STMT_FIELD, dbmodels.VARIANT_TITLE_FIELD, dbmodels.PARALLEL_TITLE_FIELD)
-		}
-		if allFields || p.Persons {
-			fields = append(fields, dbmodels.RESPONSIBILITY_STMT_FIELD, dbmodels.PUBLIC_AGENTS_FTS5_FIELD)
-		}
-		if allFields || p.Annotations {
-			fields = append(fields, dbmodels.ANNOTATION_FIELD)
-		}
-		if allFields || p.Year {
-			fields = append(fields, dbmodels.YEAR_FIELD)
-		}
-		if allFields || p.Entry {
-			fields = append(fields, dbmodels.ENTRIES_TABLE)
-		}
-		if allFields || p.Incipit {
-			fields = append(fields, dbmodels.INCIPIT_STMT_FIELD)
-		}
-
-		que := p.NormalizeQuery()
-		req := dbmodels.IntoQueryRequests(fields, que)
-		ret = append(ret, req...)
-	}
-
-	if p.AnnotationsString != "" {
-		que := dbmodels.NormalizeQuery(p.AnnotationsString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.ANNOTATION_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.PersonsString != "" {
-		que := dbmodels.NormalizeQuery(p.PersonsString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.PUBLIC_AGENTS_FTS5_FIELD, dbmodels.RESPONSIBILITY_STMT_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.TitleString != "" {
-		que := dbmodels.NormalizeQuery(p.TitleString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.PREFERRED_TITLE_FIELD, dbmodels.TITLE_STMT_FIELD, dbmodels.SUBTITLE_STMT_FIELD, dbmodels.VARIANT_TITLE_FIELD, dbmodels.PARALLEL_TITLE_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.YearString != "" {
-		que := dbmodels.NormalizeQuery(p.YearString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.YEAR_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.EntryString != "" {
-		que := dbmodels.NormalizeQuery(p.EntryString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.ENTRIES_TABLE}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.IncipitString != "" {
-		que := dbmodels.NormalizeQuery(p.IncipitString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.INCIPIT_STMT_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	return ret
+	return buildFTSFieldSet(p.Query, []ftsFieldGroup{
+		{p.Title, p.TitleString, []string{dbmodels.PREFERRED_TITLE_FIELD, dbmodels.TITLE_STMT_FIELD, dbmodels.SUBTITLE_STMT_FIELD, dbmodels.VARIANT_TITLE_FIELD, dbmodels.PARALLEL_TITLE_FIELD}},
+		{p.Persons, p.PersonsString, []string{dbmodels.RESPONSIBILITY_STMT_FIELD, dbmodels.PUBLIC_AGENTS_FTS5_FIELD}},
+		{p.Annotations, p.AnnotationsString, []string{dbmodels.ANNOTATION_FIELD}},
+		{p.Year, p.YearString, []string{dbmodels.YEAR_FIELD}},
+		{p.Entry, p.EntryString, []string{dbmodels.ENTRIES_TABLE}},
+		{p.Incipit, p.IncipitString, []string{dbmodels.INCIPIT_STMT_FIELD}},
+	})
 }
 
 func (p SearchParameters) FieldSetBaende() []dbmodels.FTS5QueryRequest {
-	ret := []dbmodels.FTS5QueryRequest{}
-	if p.Query != "" {
-		allFields := !p.Title && !p.Series && !p.Persons && !p.Places && !p.Refs && !p.Annotations && !p.Year
-		fields := []string{}
-		if allFields || p.Title {
-			// INFO: Preferred Title is not here to avoid hitting the Reihentitel
-			fields = append(fields,
-				dbmodels.TITLE_STMT_FIELD,
-				dbmodels.SUBTITLE_STMT_FIELD,
-				dbmodels.INCIPIT_STMT_FIELD,
-				dbmodels.VARIANT_TITLE_FIELD,
-				dbmodels.PARALLEL_TITLE_FIELD,
-			)
-		}
-		if allFields || p.Series {
-			fields = append(fields, dbmodels.PUBLIC_SERIES_FTS5_FIELD)
-		}
-		if allFields || p.Persons {
-			fields = append(fields, dbmodels.RESPONSIBILITY_STMT_FIELD, dbmodels.PUBLIC_AGENTS_FTS5_FIELD)
-		}
-		if allFields || p.Places {
-			fields = append(fields, dbmodels.PUBLIC_PLACES_FTS5_FIELD, dbmodels.PLACE_STMT_FIELD)
-		}
-		if allFields || p.Refs {
-			fields = append(fields, dbmodels.REFERENCES_FIELD)
-		}
-		if allFields || p.Annotations {
-			fields = append(fields, dbmodels.ANNOTATION_FIELD)
-		}
-		if allFields || p.Year {
-			fields = append(fields, dbmodels.YEAR_FIELD)
-		}
-
-		que := p.NormalizeQuery()
-		req := dbmodels.IntoQueryRequests(fields, que)
-		ret = append(ret, req...)
+	refsQuery := p.RefsString
+	if refsQuery != "" && !strings.Contains(refsQuery, "\"") {
+		refsQuery = "\"" + refsQuery + "\""
 	}
-
-	if p.AnnotationsString != "" {
-		que := dbmodels.NormalizeQuery(p.AnnotationsString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.ANNOTATION_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.PersonsString != "" {
-		que := dbmodels.NormalizeQuery(p.PersonsString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.PUBLIC_AGENTS_FTS5_FIELD, dbmodels.RESPONSIBILITY_STMT_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.TitleString != "" {
-		que := dbmodels.NormalizeQuery(p.TitleString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.TITLE_STMT_FIELD, dbmodels.SUBTITLE_STMT_FIELD, dbmodels.INCIPIT_STMT_FIELD, dbmodels.VARIANT_TITLE_FIELD, dbmodels.PARALLEL_TITLE_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.SeriesString != "" {
-		que := dbmodels.NormalizeQuery(p.SeriesString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.PUBLIC_SERIES_FTS5_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.PlacesString != "" {
-		que := dbmodels.NormalizeQuery(p.PlacesString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.PUBLIC_PLACES_FTS5_FIELD, dbmodels.PLACE_STMT_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.RefsString != "" {
-		refQuery := p.RefsString
-		if !strings.Contains(refQuery, "\"") {
-			refQuery = "\"" + refQuery + "\""
-		}
-		que := dbmodels.NormalizeQuery(refQuery)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.REFERENCES_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	if p.YearString != "" {
-		que := dbmodels.NormalizeQuery(p.YearString)
-		req := dbmodels.IntoQueryRequests([]string{dbmodels.YEAR_FIELD}, que)
-		ret = append(ret, req...)
-	}
-
-	return ret
+	return buildFTSFieldSet(p.Query, []ftsFieldGroup{
+		// Preferred Title is excluded to avoid hitting the Reihentitel.
+		{p.Title, p.TitleString, []string{dbmodels.TITLE_STMT_FIELD, dbmodels.SUBTITLE_STMT_FIELD, dbmodels.INCIPIT_STMT_FIELD, dbmodels.VARIANT_TITLE_FIELD, dbmodels.PARALLEL_TITLE_FIELD}},
+		{p.Series, p.SeriesString, []string{dbmodels.PUBLIC_SERIES_FTS5_FIELD}},
+		{p.Persons, p.PersonsString, []string{dbmodels.RESPONSIBILITY_STMT_FIELD, dbmodels.PUBLIC_AGENTS_FTS5_FIELD}},
+		{p.Places, p.PlacesString, []string{dbmodels.PUBLIC_PLACES_FTS5_FIELD, dbmodels.PLACE_STMT_FIELD}},
+		{p.Refs, refsQuery, []string{dbmodels.REFERENCES_FIELD}},
+		{p.Annotations, p.AnnotationsString, []string{dbmodels.ANNOTATION_FIELD}},
+		{p.Year, p.YearString, []string{dbmodels.YEAR_FIELD}},
+	})
 }
 
 func (p SearchParameters) IsExtendedSearch() bool {
-	return p.AnnotationsString != "" || p.PersonsString != "" || p.TitleString != "" || p.AlmString != "" || p.SeriesString != "" || p.PlacesString != "" || p.RefsString != "" || p.YearString != "" || p.EntryString != "" || p.IncipitString != "" || p.TypeString != ""
+	return anyNonEmpty(
+		p.AnnotationsString, p.PersonsString, p.TitleString, p.AlmString, p.SeriesString,
+		p.PlacesString, p.RefsString, p.YearString, p.EntryString, p.IncipitString, p.TypeString,
+	)
 }
 
 func (p SearchParameters) NormalizeQuery() dbmodels.Query {

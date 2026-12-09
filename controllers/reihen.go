@@ -14,8 +14,6 @@ import (
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
-	"golang.org/x/text/collate"
-	"golang.org/x/text/language"
 )
 
 const (
@@ -80,80 +78,51 @@ func (p *ReihenPage) handleResults(engine *templating.Engine, musenalmApp *app.A
 	}
 }
 
-// TODO: Suchverhalten bei gefilterten Personen, Orten und Jahren
 func (p *ReihenPage) buildResultData(musenalmApp *app.App, e *core.RequestEvent) (map[string]any, error) {
-	data := map[string]any{}
-	data[PARAM_HIDDEN] = e.Request.URL.Query().Get(PARAM_HIDDEN)
+	q := e.Request.URL.Query()
+	data := map[string]any{PARAM_HIDDEN: q.Get(PARAM_HIDDEN)}
 
-	// HINT: Param pparsing ahs a certian order of precedence
-	search := e.Request.URL.Query().Get(PARAM_SEARCH)
-	if search != "" {
-		data[PARAM_SEARCH] = search
-		result, err := NewSeriesResult_Search(musenalmApp, search)
-		if err != nil {
-			return data, err
+	// Param parsing has a strict order of precedence.
+	var (
+		result *SeriesListResult
+		err    error
+	)
+	switch {
+	case q.Get(PARAM_SEARCH) != "":
+		v := q.Get(PARAM_SEARCH)
+		data[PARAM_SEARCH] = v
+		result, err = NewSeriesResult_Search(musenalmApp, v)
+	case q.Get(PARAM_PERSON) != "":
+		v := q.Get(PARAM_PERSON)
+		data[PARAM_PERSON] = v
+		result, err = NewSeriesResult_Agent(musenalmApp, v)
+	case q.Get(PARAM_PLACE) != "":
+		v := q.Get(PARAM_PLACE)
+		data[PARAM_PLACE] = v
+		result, err = NewSeriesResult_Place(musenalmApp, v)
+	case q.Get(PARAM_YEAR) != "":
+		v := q.Get(PARAM_YEAR)
+		data[PARAM_YEAR] = v
+		var y int
+		if y, err = strconv.Atoi(v); err == nil {
+			result, err = NewSeriesResult_Year(musenalmApp, y)
 		}
-		data["result"] = result
-		return data, nil
-	}
-
-	person := e.Request.URL.Query().Get(PARAM_PERSON)
-	if person != "" {
-		data[PARAM_PERSON] = person
-		result, err := NewSeriesResult_Agent(musenalmApp, person)
-		if err != nil {
-			return data, err
+	default:
+		letter := q.Get(PARAM_LETTER)
+		if letter == "" {
+			letter = "A"
 		}
-		data["result"] = result
-		return data, nil
-	}
-
-	place := e.Request.URL.Query().Get(PARAM_PLACE)
-	if place != "" {
-		data[PARAM_PLACE] = place
-		result, err := NewSeriesResult_Place(musenalmApp, place)
-		if err != nil {
-			return data, err
+		data[PARAM_LETTER] = letter
+		if ref := e.Request.Referer(); ref != "" {
+			if u, parseErr := url.Parse(ref); parseErr == nil && (u.Path == "/" || u.Path == "") {
+				data["startpage"] = true
+			}
 		}
-		data["result"] = result
-		return data, nil
+		result, err = NewSeriesListResult_Letter(musenalmApp, letter)
 	}
-
-	year := e.Request.URL.Query().Get(PARAM_YEAR)
-	if year != "" {
-		data[PARAM_YEAR] = year
-		y, err := strconv.Atoi(year)
-		if err != nil {
-			return data, err
-		}
-		result, err := NewSeriesResult_Year(musenalmApp, y)
-		if err != nil {
-			return data, err
-		}
-		data["result"] = result
-		return data, nil
-	}
-
-	letter := e.Request.URL.Query().Get(PARAM_LETTER)
-	if letter == "" {
-		letter = "A"
-	}
-	data[PARAM_LETTER] = letter
-
-	// When we came from the start page, we want the hero banner to show
-	ref := e.Request.Referer()
-	if ref != "" {
-		u, err := url.Parse(ref)
-		if err == nil && (u.Path == "/" || u.Path == "") {
-			data["startpage"] = true
-		}
-	}
-
-	result, err := NewSeriesListResult_Letter(musenalmApp, letter)
 	if err != nil {
 		return data, err
 	}
-
 	data["result"] = result
 	return data, nil
 }
@@ -235,6 +204,57 @@ func NewSeriesListResult_Letter(musenalmApp *app.App, letter string) (*SeriesLis
 	}, nil
 }
 
+func buildSeriesResultFromEntryRows(musenalmApp *app.App, entryRows []entrySortRow, eids []any) (*SeriesListResult, error) {
+	pbApp := musenalmApp.Core()
+	if eids == nil {
+		eids = make([]any, 0, len(entryRows))
+		for _, row := range entryRows {
+			eids = append(eids, row.ID)
+		}
+	}
+
+	entriesseriesrels, err := dbmodels.REntriesSeries_Entries(pbApp, eids)
+	if err != nil {
+		return nil, err
+	}
+
+	seenSIDs := map[string]struct{}{}
+	sids := []any{}
+	entriesseries := map[string][]*dbmodels.REntriesSeries{}
+	addSID := func(sid string) {
+		if _, ok := seenSIDs[sid]; !ok {
+			seenSIDs[sid] = struct{}{}
+			sids = append(sids, sid)
+		}
+	}
+	for _, r := range entriesseriesrels {
+		addSID(r.Series())
+		entriesseries[r.Series()] = append(entriesseries[r.Series()], r)
+	}
+
+	preferredKeys := map[string][]dbmodels.SeriesEntrySortKey{}
+	for _, row := range entryRows {
+		if row.Series != "" {
+			preferredKeys[row.Series] = append(preferredKeys[row.Series], row.toSortKey())
+			addSID(row.Series)
+		}
+	}
+
+	series, err := dbmodels.Series_IDs(pbApp, sids)
+	if err != nil {
+		return nil, err
+	}
+
+	series = filterPublicSeries(series)
+	sortSeriesByCachedOrder(musenalmApp, series)
+
+	return &SeriesListResult{
+		Series:          series,
+		EntriesSeries:   entriesseries,
+		OrderedEntryIDs: buildOrderedSeriesEntryIDsMapFromKeys(series, preferredKeys, entriesseries, musenalmApp),
+	}, nil
+}
+
 func NewSeriesResult_Agent(musenalmApp *app.App, person string) (*SeriesListResult, error) {
 	pbApp := musenalmApp.Core()
 	agent, err := dbmodels.Agents_MusenalmID(pbApp, person)
@@ -254,106 +274,26 @@ func NewSeriesResult_Agent(musenalmApp *app.App, person string) (*SeriesListResu
 		entriesagents[r.Entry()] = append(entriesagents[r.Entry()], r)
 	}
 
-	entriesseriesrels, err := dbmodels.REntriesSeries_Entries(pbApp, eids)
-	if err != nil {
-		return nil, err
-	}
-
-	sids := []any{}
-	seenSIDs := map[string]struct{}{}
-	entriesseries := map[string][]*dbmodels.REntriesSeries{}
-	for _, r := range entriesseriesrels {
-		if _, ok := seenSIDs[r.Series()]; !ok {
-			seenSIDs[r.Series()] = struct{}{}
-			sids = append(sids, r.Series())
-		}
-		entriesseries[r.Series()] = append(entriesseries[r.Series()], r)
-	}
-
 	entryRows, err := loadEntrySortRowsByIDs(pbApp, eids)
 	if err != nil {
 		return nil, err
 	}
-	preferredKeys := map[string][]dbmodels.SeriesEntrySortKey{}
-	for _, row := range entryRows {
-		if row.Series != "" {
-			preferredKeys[row.Series] = append(preferredKeys[row.Series], row.toSortKey())
-			if _, ok := seenSIDs[row.Series]; !ok {
-				seenSIDs[row.Series] = struct{}{}
-				sids = append(sids, row.Series)
-			}
-		}
-	}
 
-	series, err := dbmodels.Series_IDs(pbApp, sids)
+	res, err := buildSeriesResultFromEntryRows(musenalmApp, entryRows, eids)
 	if err != nil {
 		return nil, err
 	}
-
-	series = filterPublicSeries(series)
-	sortSeriesByCachedOrder(musenalmApp, series)
-
-	return &SeriesListResult{
-		Series:          series,
-		EntriesSeries:   entriesseries,
-		OrderedEntryIDs: buildOrderedSeriesEntryIDsMapFromKeys(series, preferredKeys, entriesseries, musenalmApp),
-		Agent:           agent,
-		EntriesAgents:   entriesagents,
-	}, nil
+	res.Agent = agent
+	res.EntriesAgents = entriesagents
+	return res, nil
 }
 
 func NewSeriesResult_Year(musenalmApp *app.App, year int) (*SeriesListResult, error) {
-	pbApp := musenalmApp.Core()
-	entryRows, err := loadEntrySortRowsByWhere(pbApp, dbx.HashExp{dbmodels.YEAR_FIELD: year})
+	entryRows, err := loadEntrySortRowsByWhere(musenalmApp.Core(), dbx.HashExp{dbmodels.YEAR_FIELD: year})
 	if err != nil {
 		return nil, err
 	}
-
-	eids := make([]any, 0, len(entryRows))
-	for _, row := range entryRows {
-		eids = append(eids, row.ID)
-	}
-
-	entriesseriesrels, err := dbmodels.REntriesSeries_Entries(pbApp, eids)
-	if err != nil {
-		return nil, err
-	}
-
-	seenSIDs := map[string]struct{}{}
-	sids := []any{}
-	entriesseries := map[string][]*dbmodels.REntriesSeries{}
-	for _, r := range entriesseriesrels {
-		if _, ok := seenSIDs[r.Series()]; !ok {
-			seenSIDs[r.Series()] = struct{}{}
-			sids = append(sids, r.Series())
-		}
-		entriesseries[r.Series()] = append(entriesseries[r.Series()], r)
-	}
-
-	preferredKeys := map[string][]dbmodels.SeriesEntrySortKey{}
-	for _, row := range entryRows {
-		if row.Series != "" {
-			preferredKeys[row.Series] = append(preferredKeys[row.Series], row.toSortKey())
-			if _, ok := seenSIDs[row.Series]; !ok {
-				seenSIDs[row.Series] = struct{}{}
-				sids = append(sids, row.Series)
-			}
-		}
-	}
-
-	series, err := dbmodels.Series_IDs(pbApp, sids)
-	if err != nil {
-		return nil, err
-	}
-
-	series = filterPublicSeries(series)
-	sortSeriesByCachedOrder(musenalmApp, series)
-
-	return &SeriesListResult{
-		Series:          series,
-		EntriesSeries:   entriesseries,
-		OrderedEntryIDs: buildOrderedSeriesEntryIDsMapFromKeys(series, preferredKeys, entriesseries, musenalmApp),
-	}, nil
+	return buildSeriesResultFromEntryRows(musenalmApp, entryRows, nil)
 }
 
 func NewSeriesResult_Place(musenalmApp *app.App, place string) (*SeriesListResult, error) {
@@ -368,52 +308,12 @@ func NewSeriesResult_Place(musenalmApp *app.App, place string) (*SeriesListResul
 		return nil, err
 	}
 
-	eids := make([]any, 0, len(entryRows))
-	for _, row := range entryRows {
-		eids = append(eids, row.ID)
-	}
-
-	entriesseriesrels, err := dbmodels.REntriesSeries_Entries(pbApp, eids)
+	res, err := buildSeriesResultFromEntryRows(musenalmApp, entryRows, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	seenSIDs := map[string]struct{}{}
-	sids := []any{}
-	entriesseries := map[string][]*dbmodels.REntriesSeries{}
-	for _, r := range entriesseriesrels {
-		if _, ok := seenSIDs[r.Series()]; !ok {
-			seenSIDs[r.Series()] = struct{}{}
-			sids = append(sids, r.Series())
-		}
-		entriesseries[r.Series()] = append(entriesseries[r.Series()], r)
-	}
-
-	preferredKeys := map[string][]dbmodels.SeriesEntrySortKey{}
-	for _, row := range entryRows {
-		if row.Series != "" {
-			preferredKeys[row.Series] = append(preferredKeys[row.Series], row.toSortKey())
-			if _, ok := seenSIDs[row.Series]; !ok {
-				seenSIDs[row.Series] = struct{}{}
-				sids = append(sids, row.Series)
-			}
-		}
-	}
-
-	series, err := dbmodels.Series_IDs(pbApp, sids)
-	if err != nil {
-		return nil, err
-	}
-
-	series = filterPublicSeries(series)
-	sortSeriesByCachedOrder(musenalmApp, series)
-
-	return &SeriesListResult{
-		Series:          series,
-		EntriesSeries:   entriesseries,
-		OrderedEntryIDs: buildOrderedSeriesEntryIDsMapFromKeys(series, preferredKeys, entriesseries, musenalmApp),
-		Place:           p,
-	}, nil
+	res.Place = p
+	return res, nil
 }
 
 func NewSeriesResult_Search(musenalmApp *app.App, search string) (*SeriesListResult, error) {
@@ -558,22 +458,6 @@ func loadPreferredEntryKeysBySeries(pbApp core.App, seriesIDs []any) (map[string
 	return m, nil
 }
 
-func loadPreferredEntriesBySeries(app core.App, seriesIDs []any) (map[string][]*dbmodels.Entry, error) {
-	if len(seriesIDs) == 0 {
-		return map[string][]*dbmodels.Entry{}, nil
-	}
-	entries, err := dbmodels.Entries_SeriesIDs(app, seriesIDs)
-	if err != nil {
-		return nil, err
-	}
-	m := make(map[string][]*dbmodels.Entry, len(seriesIDs))
-	for _, entry := range entries {
-		sid := entry.Series()
-		m[sid] = append(m[sid], entry)
-	}
-	return m, nil
-}
-
 func (r *SeriesListResult) Count() int {
 	return len(r.Series) + len(r.AltSeries) + len(r.IDSeries)
 }
@@ -647,48 +531,21 @@ func sortSeriesRelationsByEntryYear(relations []*dbmodels.REntriesSeries, musena
 	})
 }
 
-func sortEntryIDsForSeries(entryOrder []string, ids []string, musenalmApp *app.App, fallbackEntries map[string]*dbmodels.Entry) {
-	dbmodels.SortSeriesItems(ids, entryOrder, func(entryID string) dbmodels.SeriesEntrySortKey {
-		if musenalmApp != nil {
-			display := musenalmApp.GetEntryDisplay(entryID)
-			if display != nil && (display.MusenalmID != 0 || display.Year != 0 || display.PreferredTitle != "") {
-				return dbmodels.SeriesEntrySortKey{
-					EntryID:        entryID,
-					Year:           display.Year,
-					PreferredTitle: display.PreferredTitle,
-					MusenalmID:     display.MusenalmID,
-				}
-			}
-		}
-		if fallbackEntries != nil {
-			if entry := fallbackEntries[entryID]; entry != nil {
-				return dbmodels.SeriesEntrySortKey{
-					EntryID:        entry.Id,
-					Year:           entry.Year(),
-					PreferredTitle: entry.PreferredTitle(),
-					MusenalmID:     entry.MusenalmID(),
-				}
-			}
-		}
-		return dbmodels.SeriesEntrySortKey{EntryID: entryID}
-	})
-}
-
-func orderedSeriesEntryIDsForSeries(series *dbmodels.Series, preferred []*dbmodels.Entry, relations []*dbmodels.REntriesSeries, musenalmApp *app.App) []string {
+func orderSeriesEntryIDs(entryOrder []string, preferred []dbmodels.SeriesEntrySortKey, relations []*dbmodels.REntriesSeries, musenalmApp *app.App) []string {
 	ids := make([]string, 0, len(preferred)+len(relations))
 	seen := make(map[string]struct{}, len(preferred)+len(relations))
-	fallback := make(map[string]*dbmodels.Entry, len(preferred))
+	fallback := make(map[string]dbmodels.SeriesEntrySortKey, len(preferred))
 
-	for _, entry := range preferred {
-		if entry == nil || entry.Id == "" {
+	for _, key := range preferred {
+		if key.EntryID == "" {
 			continue
 		}
-		fallback[entry.Id] = entry
-		if _, ok := seen[entry.Id]; ok {
+		fallback[key.EntryID] = key
+		if _, ok := seen[key.EntryID]; ok {
 			continue
 		}
-		seen[entry.Id] = struct{}{}
-		ids = append(ids, entry.Id)
+		seen[key.EntryID] = struct{}{}
+		ids = append(ids, key.EntryID)
 	}
 	for _, rel := range relations {
 		if rel == nil || rel.Entry() == "" {
@@ -701,12 +558,44 @@ func orderedSeriesEntryIDsForSeries(series *dbmodels.Series, preferred []*dbmode
 		ids = append(ids, rel.Entry())
 	}
 
+	dbmodels.SortSeriesItems(ids, entryOrder, func(entryID string) dbmodels.SeriesEntrySortKey {
+		if musenalmApp != nil {
+			display := musenalmApp.GetEntryDisplay(entryID)
+			if display != nil && (display.MusenalmID != 0 || display.Year != 0 || display.PreferredTitle != "") {
+				return dbmodels.SeriesEntrySortKey{
+					EntryID:        entryID,
+					Year:           display.Year,
+					PreferredTitle: display.PreferredTitle,
+					MusenalmID:     display.MusenalmID,
+				}
+			}
+		}
+		if key, ok := fallback[entryID]; ok {
+			return key
+		}
+		return dbmodels.SeriesEntrySortKey{EntryID: entryID}
+	})
+	return ids
+}
+
+func orderedSeriesEntryIDsForSeries(series *dbmodels.Series, preferred []*dbmodels.Entry, relations []*dbmodels.REntriesSeries, musenalmApp *app.App) []string {
+	keys := make([]dbmodels.SeriesEntrySortKey, 0, len(preferred))
+	for _, entry := range preferred {
+		if entry == nil || entry.Id == "" {
+			continue
+		}
+		keys = append(keys, dbmodels.SeriesEntrySortKey{
+			EntryID:        entry.Id,
+			Year:           entry.Year(),
+			PreferredTitle: entry.PreferredTitle(),
+			MusenalmID:     entry.MusenalmID(),
+		})
+	}
 	var entryOrder []string
 	if series != nil {
 		entryOrder = series.EntryOrder()
 	}
-	sortEntryIDsForSeries(entryOrder, ids, musenalmApp, fallback)
-	return ids
+	return orderSeriesEntryIDs(entryOrder, keys, relations, musenalmApp)
 }
 
 func buildOrderedSeriesEntryIDsMapFromKeys(
@@ -720,52 +609,7 @@ func buildOrderedSeriesEntryIDsMapFromKeys(
 		if s == nil || s.Id == "" {
 			continue
 		}
-		pref := preferred[s.Id]
-		rels := relations[s.Id]
-		ids := make([]string, 0, len(pref)+len(rels))
-		seen := make(map[string]struct{}, len(pref)+len(rels))
-		fallback := make(map[string]dbmodels.SeriesEntrySortKey, len(pref))
-
-		for _, key := range pref {
-			if key.EntryID == "" {
-				continue
-			}
-			fallback[key.EntryID] = key
-			if _, ok := seen[key.EntryID]; ok {
-				continue
-			}
-			seen[key.EntryID] = struct{}{}
-			ids = append(ids, key.EntryID)
-		}
-		for _, rel := range rels {
-			if rel == nil || rel.Entry() == "" {
-				continue
-			}
-			if _, ok := seen[rel.Entry()]; ok {
-				continue
-			}
-			seen[rel.Entry()] = struct{}{}
-			ids = append(ids, rel.Entry())
-		}
-
-		dbmodels.SortSeriesItems(ids, s.EntryOrder(), func(entryID string) dbmodels.SeriesEntrySortKey {
-			if musenalmApp != nil {
-				display := musenalmApp.GetEntryDisplay(entryID)
-				if display != nil && (display.MusenalmID != 0 || display.Year != 0 || display.PreferredTitle != "") {
-					return dbmodels.SeriesEntrySortKey{
-						EntryID:        entryID,
-						Year:           display.Year,
-						PreferredTitle: display.PreferredTitle,
-						MusenalmID:     display.MusenalmID,
-					}
-				}
-			}
-			if key, ok := fallback[entryID]; ok {
-				return key
-			}
-			return dbmodels.SeriesEntrySortKey{EntryID: entryID}
-		})
-		ordered[s.Id] = ids
+		ordered[s.Id] = orderSeriesEntryIDs(s.EntryOrder(), preferred[s.Id], relations[s.Id], musenalmApp)
 	}
 	return ordered
 }
@@ -824,119 +668,6 @@ func Series_Entries(app core.App, entries []*dbmodels.Entry) ([]*dbmodels.Series
 	}
 
 	return series, relations, nil
-}
-
-func loadCommonReihenFilterOptions(musenalmApp *app.App) ([]map[string]any, []map[string]any, error) {
-	agentOptions := buildReihenAgentOptionsFromCache(musenalmApp.GetAllAgentDisplays())
-	placeOptions := buildReihenPlaceOptionsFromCache(musenalmApp.GetAllPlaceDisplays())
-
-	return reihenAgentItems(musenalmApp, agentOptions), reihenPlaceItems(musenalmApp, placeOptions), nil
-}
-
-func buildReihenAgentOptionsFromCache(displays []*app.AgentDisplay) []baendeLazyFilterOption {
-	options := make([]baendeLazyFilterOption, 0, len(displays))
-	for _, display := range displays {
-		if display == nil || display.EditState == "ToDo" {
-			continue
-		}
-
-		label := strings.TrimSpace(display.Name)
-		if label == "" {
-			label = display.ID
-		}
-
-		option := baendeLazyFilterOption{
-			Value: display.ID,
-			Label: label,
-		}
-		if display.CorporateBody {
-			option.Meta = "ORG"
-			option.MetaIsBadge = true
-		} else if bio := strings.TrimSpace(display.LifeDates); bio != "" {
-			option.Meta = bio
-		}
-
-		options = append(options, option)
-	}
-
-	collator := collate.New(language.German)
-	slices.SortFunc(options, func(a, b baendeLazyFilterOption) int {
-		if cmp := collator.CompareString(a.Label, b.Label); cmp != 0 {
-			return cmp
-		}
-		return strings.Compare(a.Value, b.Value)
-	})
-
-	return options
-}
-
-func buildReihenPlaceOptionsFromCache(displays []*app.PlaceDisplay) []baendeLazyFilterOption {
-	options := make([]baendeLazyFilterOption, 0, len(displays))
-	for _, display := range displays {
-		if display == nil || display.EditState == "ToDo" {
-			continue
-		}
-		label := strings.TrimSpace(display.Name)
-		if label == "" {
-			label = display.ID
-		}
-		options = append(options, baendeLazyFilterOption{
-			Value: display.ID,
-			Label: label,
-		})
-	}
-
-	collator := collate.New(language.German)
-	slices.SortFunc(options, func(a, b baendeLazyFilterOption) int {
-		if cmp := collator.CompareString(a.Label, b.Label); cmp != 0 {
-			return cmp
-		}
-		return strings.Compare(a.Value, b.Value)
-	})
-
-	return options
-}
-
-func reihenAgentItems(musenalmApp *app.App, options []baendeLazyFilterOption) []map[string]any {
-	items := make([]map[string]any, 0, len(options))
-	for _, option := range options {
-		display := musenalmApp.GetAgentDisplay(option.Value)
-		musenalmID := any(nil)
-		if display != nil && display.MusenalmID > 0 {
-			musenalmID = display.MusenalmID
-		}
-		item := map[string]any{
-			"id":          option.Value,
-			"musenalm_id": musenalmID,
-			"name":        option.Label,
-		}
-		if option.MetaIsBadge {
-			item["corporate_body"] = true
-			item["biographical_data"] = ""
-		} else {
-			item["corporate_body"] = false
-			item["biographical_data"] = option.Meta
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
-func reihenPlaceItems(musenalmApp *app.App, options []baendeLazyFilterOption) []map[string]any {
-	items := make([]map[string]any, 0, len(options))
-	for _, option := range options {
-		display := musenalmApp.GetPlaceDisplay(option.Value)
-		musenalmID := any(nil)
-		if display != nil && display.MusenalmID > 0 {
-			musenalmID = display.MusenalmID
-		}
-		items = append(items, map[string]any{
-			"id":          option.Value,
-			"musenalm_id": musenalmID,
-			"name":        option.Label,
-		})
-	}
-	return items
 }
 
 func sortSeriesByCachedOrder(musenalmApp *app.App, series []*dbmodels.Series) {

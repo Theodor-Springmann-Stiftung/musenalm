@@ -1,8 +1,6 @@
 package controllers
 
 import (
-	"net/url"
-	"strconv"
 	"strings"
 
 	musapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
@@ -17,15 +15,14 @@ import (
 const ORTE_PAGE_SIZE = 80
 
 func init() {
-	op := &OrtePage{
+	musapp.Register(&OrtePage{
 		StaticPage: pagemodels.StaticPage{
 			Name:     pagemodels.P_ORTE_NAME,
 			URL:      URL_ORTE,
 			Template: TEMPLATE_ORTE,
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
-	}
-	musapp.Register(op)
+	})
 }
 
 type OrtePage struct {
@@ -41,109 +38,34 @@ func (p *OrtePage) Setup(router *router.Router[*core.RequestEvent], ia pagemodel
 	app := ia.Core()
 	musenalmApp, _ := ia.(*musapp.App)
 	rg := router.Group(URL_ORTE)
-	rg.GET("", p.handlePage(engine, app, musenalmApp))
-	rg.GET("results/", p.handleResults(engine, app, musenalmApp))
-	rg.GET("more/", p.handleMore(engine, app, musenalmApp))
+	bindAdminListRoutes(rg, engine, adminListRouteSpec{
+		PageTemplate:     p.Template,
+		PageLayout:       p.Layout,
+		ResultsTemplate:  URL_ORTE_RESULTS,
+		MoreTemplate:     TEMPLATE_ORTE_MORE,
+		ErrorStatus:      500,
+		HeadersOnResults: true,
+		BuildData: func(e *core.RequestEvent, req *templating.Request, showAggregated, includePageMeta bool) (map[string]any, error) {
+			return p.buildResultData(app, musenalmApp, e, req, showAggregated, includePageMeta)
+		},
+	})
 	return nil
-}
-
-func (p *OrtePage) handlePage(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, musenalmApp, e, req, true, true)
-		if err != nil {
-			return engine.Response500(e, err, data)
-		}
-
-		return engine.Response200(e, p.Template, data, adminPageLayout(e, p.Layout))
-	}
-}
-
-func (p *OrtePage) handleResults(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, musenalmApp, e, req, true, false)
-		if err != nil {
-			return engine.Response500(e, err, data)
-		}
-		e.Response.Header().Set("X-Has-More", boolHeaderValue(data["has_more"]))
-		e.Response.Header().Set("X-Next-Offset", intHeaderValue(data["next_offset"]))
-		e.Response.Header().Set("X-Current-Count", intHeaderValue(data["current_count"]))
-		e.Response.Header().Set("X-Total-Count", intHeaderValue(data["total_count"]))
-
-		return engine.Response200(e, URL_ORTE_RESULTS, data, pagemodels.LAYOUT_FRAGMENT)
-	}
-}
-
-func (p *OrtePage) handleMore(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		req := templating.NewRequest(e)
-		if req.User() == nil {
-			redirectTo := url.QueryEscape(req.FullURL())
-			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
-		}
-
-		data, err := p.buildResultData(app, musenalmApp, e, req, false, false)
-		if err != nil {
-			return engine.Response500(e, err, data)
-		}
-
-		hasMore := "false"
-		if hasMoreVal, ok := data["has_more"].(bool); ok && hasMoreVal {
-			hasMore = "true"
-		}
-		e.Response.Header().Set("X-Has-More", hasMore)
-		if nextOffsetVal, ok := data["next_offset"].(int); ok {
-			e.Response.Header().Set("X-Next-Offset", strconv.Itoa(nextOffsetVal))
-		} else {
-			e.Response.Header().Set("X-Next-Offset", "0")
-		}
-		e.Response.Header().Set("X-Current-Count", intHeaderValue(data["current_count"]))
-		e.Response.Header().Set("X-Total-Count", intHeaderValue(data["total_count"]))
-
-		return engine.Response200(e, TEMPLATE_ORTE_MORE, data, pagemodels.LAYOUT_FRAGMENT)
-	}
 }
 
 func (p *OrtePage) buildResultData(app core.App, musenalmApp *musapp.App, e *core.RequestEvent, req *templating.Request, showAggregated bool, includePageMeta bool) (map[string]any, error) {
 	data := map[string]any{}
 
-	offset := 0
-	if offsetStr := strings.TrimSpace(e.Request.URL.Query().Get("offset")); offsetStr != "" {
-		if val, err := strconv.Atoi(offsetStr); err == nil && val >= 0 {
-			offset = val
-		}
-	}
-
+	offset := parseAdminOffsetParam(e)
 	search := strings.TrimSpace(e.Request.URL.Query().Get("search"))
-	letter := strings.ToUpper(strings.TrimSpace(e.Request.URL.Query().Get("letter")))
+	letter := parseAdminLetterParam(e)
 	status := strings.TrimSpace(e.Request.URL.Query().Get("status"))
 	fictional := strings.TrimSpace(e.Request.URL.Query().Get("fictional"))
 	if fictional != "" && fictional != "fictional" && fictional != "nonfictional" {
 		fictional = ""
 	}
 
-	if letter != "" {
-		letter = normalizeAdminLetter(letter)
-		if !validAdminLetters[letter] {
-			letter = ""
-		}
-	}
-
 	var totalCount64 int64
-	if err := buildAdminOrteQuery(app, search, letter, status, fictional).
-		Select("COUNT(*)").
-		Row(&totalCount64); err != nil {
+	if err := buildAdminOrteQuery(app, search, letter, status, fictional).Select("COUNT(*)").Row(&totalCount64); err != nil {
 		return data, err
 	}
 	totalCount := int(totalCount64)
@@ -228,23 +150,7 @@ func buildAdminOrteQuery(app core.App, search, letter, status, fictional string)
 		query = query.AndWhere(dbx.HashExp{dbmodels.EDITSTATE_FIELD: status})
 	}
 	if fictional != "" {
-		query = query.AndWhere(dbx.HashExp{
-			dbmodels.PLACES_FICTIONAL_FIELD: fictional == "fictional",
-		})
+		query = query.AndWhere(dbx.HashExp{dbmodels.PLACES_FICTIONAL_FIELD: fictional == "fictional"})
 	}
 	return query
-}
-
-func boolHeaderValue(value any) string {
-	if typed, ok := value.(bool); ok && typed {
-		return "true"
-	}
-	return "false"
-}
-
-func intHeaderValue(value any) string {
-	if typed, ok := value.(int); ok {
-		return strconv.Itoa(typed)
-	}
-	return "0"
 }

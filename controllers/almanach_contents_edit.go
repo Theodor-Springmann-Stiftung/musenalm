@@ -169,33 +169,24 @@ func (p *AlmanachContentsEditPage) GETPanelEdit(engine *templating.Engine, app c
 func (p *AlmanachContentsEditPage) GETNew(engine *templating.Engine, app core.App, ma pagemodels.IApp) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-		data := make(map[string]any)
-		displayApp, _ := ma.(*musapp.App)
-		result, err := NewAlmanachEditResult(app, displayApp, id, BeitraegeFilterParameters{})
+		data, err := p.buildContentsEditData(app, ma, e, id)
 		if err != nil {
-			engine.Response404(e, err, nil)
+			return engine.Response404(e, err, nil)
 		}
+		result := data["result"].(*AlmanachEditResult)
 
 		contentCollection, err := app.FindCollectionByNameOrId(dbmodels.CONTENTS_TABLE)
 		if err != nil {
 			return engine.Response404(e, err, nil)
 		}
 		record := core.NewRecord(contentCollection)
-		tempID := fmt.Sprintf("tmp-%d", time.Now().UnixNano())
-		record.Id = tempID
+		record.Id = fmt.Sprintf("tmp-%d", time.Now().UnixNano())
 		content := dbmodels.NewContent(record)
 		content.SetEntry(result.Entry.Id)
 		content.SetEditState("Edited")
 
-		data["result"] = result
-		data["csrf_token"] = req.Session().Token
 		data["content"] = content
 		data["content_id"] = content.Id
-		data["content_types"] = dbmodels.CONTENT_TYPE_VALUES
-		data["musenalm_types"] = dbmodels.MUSENALM_TYPE_VALUES
-		data["pagination_values"] = paginationValuesSorted()
-		data["agent_relations"] = dbmodels.AGENT_RELATIONS
 		data["agents"] = map[string]*dbmodels.Agent{}
 		data["content_agents"] = []*dbmodels.RContentsAgents{}
 		data["is_new"] = true
@@ -461,8 +452,7 @@ func (p *AlmanachContentsEditPage) POSTSave(engine *templating.Engine, app core.
 				app.Logger().Error("Failed to render contents panel", "entry_id", entry.Id, "error", err)
 				return e.String(http.StatusInternalServerError, "")
 			}
-			success := `<div hx-swap-oob="innerHTML:#global-toast"><p class="save-feedback save-feedback-success text-green-700 pointer-events-auto" data-autohide="true" aria-live="polite"><i class="ri-checkbox-circle-fill"></i> ` + html.EscapeString(savedMessage) + `</p></div>`
-			return e.HTML(http.StatusOK, panelHTML+workspaceHTML+success)
+			return e.HTML(http.StatusOK, panelHTML+workspaceHTML+toastSuccessOOB(savedMessage))
 		}
 
 		if contentID != "" {
@@ -488,40 +478,60 @@ func (p *AlmanachContentsEditPage) POSTSave(engine *templating.Engine, app core.
 	}
 }
 
+func toastSuccessOOB(message string) string {
+	return `<div hx-swap-oob="innerHTML:#global-toast"><p class="save-feedback save-feedback-success text-green-700 pointer-events-auto" data-autohide="true" aria-live="polite"><i class="ri-checkbox-circle-fill"></i> ` + html.EscapeString(message) + `</p></div>`
+}
+
+func (p *AlmanachContentsEditPage) entryFormAction(
+	engine *templating.Engine,
+	app core.App,
+	ia pagemodels.IApp,
+	logMsg, defaultErrMsg, flashMsg string,
+	action func(e *core.RequestEvent, req *templating.Request, entry *dbmodels.Entry) error,
+) HandleFunc {
+	return func(e *core.RequestEvent) error {
+		id := e.Request.PathValue("id")
+		req := templating.NewRequest(e)
+		if err := e.Request.ParseForm(); err != nil {
+			return p.renderError(engine, app, ia, e, "Formulardaten ungültig.")
+		}
+		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
+			return p.renderError(engine, app, ia, e, err.Error())
+		}
+		entry, err := dbmodels.Entries_MusenalmID(app, id)
+		if err != nil {
+			return engine.Response404(e, err, nil)
+		}
+		if err := action(e, req, entry); err != nil {
+			app.Logger().Error(logMsg, "entry_id", entry.Id, "error", err)
+			return p.renderError(engine, app, ia, e, canonicalErrorMessage(err, defaultErrMsg))
+		}
+		if flashMsg != "" {
+			setFlashSuccess(e, flashMsg)
+		}
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id))
+	}
+}
+
 func (p *AlmanachContentsEditPage) POSTUpdateStatus(app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
 		contentMusenalmID := strings.TrimSpace(e.Request.PathValue("contentMusenalmId"))
-		req := templating.NewRequest(e)
-
-		payload := statusUpdatePayload{}
-		if err := e.BindBody(&payload); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Ungültige Formulardaten.",
-			})
-		}
-		if err := req.CheckCSRF(payload.CSRFToken); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": err.Error(),
-			})
+		req, payload, respErr := bindJSONWithCSRF(e, func(p *statusUpdatePayload) string { return p.CSRFToken })
+		if payload == nil {
+			return respErr
 		}
 
 		entry, err := dbmodels.Entries_MusenalmID(app, id)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Band wurde nicht gefunden.",
-			})
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "Band wurde nicht gefunden."})
 		}
 		content, err := dbmodels.Contents_MusenalmID(app, contentMusenalmID)
 		if err != nil || content == nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "Beitrag wurde nicht gefunden.",
-			})
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "Beitrag wurde nicht gefunden."})
 		}
 		if content.Entry() != entry.Id {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "Beitrag gehört zu einem anderen Band.",
-			})
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "Beitrag gehört zu einem anderen Band."})
 		}
 
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
@@ -533,8 +543,7 @@ func (p *AlmanachContentsEditPage) POSTUpdateStatus(app core.App, ia pagemodels.
 			})
 		}
 
-		freshContent, freshErr := dbmodels.Contents_MusenalmID(app, contentMusenalmID)
-		if freshErr == nil && freshContent != nil {
+		if freshContent, err := dbmodels.Contents_MusenalmID(app, contentMusenalmID); err == nil && freshContent != nil {
 			content = freshContent
 		}
 
@@ -547,103 +556,39 @@ func (p *AlmanachContentsEditPage) POSTUpdateStatus(app core.App, ia pagemodels.
 }
 
 func (p *AlmanachContentsEditPage) POSTUpdateExtent(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		if err := e.Request.ParseForm(); err != nil {
-			return p.renderError(engine, app, ia, e, "Formulardaten ungültig.")
-		}
-
-		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
-			return p.renderError(engine, app, ia, e, err.Error())
-		}
-
-		entry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err != nil {
-			return engine.Response404(e, err, nil)
-		}
-
-		editorID := req.EditorUserID()
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			return store.UpdateEntryExtent(tx, entry, e.Request.FormValue("extent"), editorID, effects)
-		}); err != nil {
-			app.Logger().Error("Failed to update entry extent", "entry_id", entry.Id, "error", err)
-			return p.renderError(engine, app, ia, e, "Struktur/Umfang konnte nicht gespeichert werden.")
-		}
-
-		setFlashSuccess(e, "Struktur/Umfang gespeichert.")
-		redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
-	}
+	return p.entryFormAction(engine, app, ia, "Failed to update entry extent", "Struktur/Umfang konnte nicht gespeichert werden.", "Struktur/Umfang gespeichert.",
+		func(e *core.RequestEvent, req *templating.Request, entry *dbmodels.Entry) error {
+			return runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
+				return store.UpdateEntryExtent(tx, entry, e.Request.FormValue("extent"), req.EditorUserID(), effects)
+			})
+		})
 }
 
 func (p *AlmanachContentsEditPage) POSTReserveNumbers(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		if err := e.Request.ParseForm(); err != nil {
-			return p.renderError(engine, app, ia, e, "Formulardaten ungueltig.")
-		}
-		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
-			return p.renderError(engine, app, ia, e, err.Error())
-		}
-
-		entry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err != nil {
-			return engine.Response404(e, err, nil)
-		}
-
-		reservedCount, err := strconv.Atoi(strings.TrimSpace(e.Request.FormValue("reserved_count")))
-		if err != nil {
-			return p.renderError(engine, app, ia, e, "Bitte eine gueltige Anzahl fuer den Reservierungsblock angeben.")
-		}
-
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			_, err := store.CreateContentNumberReservation(tx, entry, reservedCount)
-			return err
-		}); err != nil {
-			app.Logger().Error("Failed to reserve content numbers", "entry_id", entry.Id, "error", err)
-			return p.renderError(engine, app, ia, e, canonicalErrorMessage(err, "Reservierung fehlgeschlagen."))
-		}
-
-		redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
-	}
+	return p.entryFormAction(engine, app, ia, "Failed to reserve content numbers", "Reservierung fehlgeschlagen.", "",
+		func(e *core.RequestEvent, _ *templating.Request, entry *dbmodels.Entry) error {
+			reservedCount, err := strconv.Atoi(strings.TrimSpace(e.Request.FormValue("reserved_count")))
+			if err != nil {
+				return &canonical.ValidationError{Message: "Bitte eine gueltige Anzahl fuer den Reservierungsblock angeben."}
+			}
+			return runCanonicalMutation(app, ia, func(tx core.App, _ *canonical.MutationEffects) error {
+				_, err := store.CreateContentNumberReservation(tx, entry, reservedCount)
+				return err
+			})
+		})
 }
 
 func (p *AlmanachContentsEditPage) POSTDeactivateReservation(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		if err := e.Request.ParseForm(); err != nil {
-			return p.renderError(engine, app, ia, e, "Formulardaten ungueltig.")
-		}
-		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
-			return p.renderError(engine, app, ia, e, err.Error())
-		}
-
-		entry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err != nil {
-			return engine.Response404(e, err, nil)
-		}
-
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			reservation, err := dbmodels.ActiveContentNumberReservationForEntry(tx, entry.Id)
-			if err != nil {
-				return err
-			}
-			return store.DeactivateContentNumberReservation(tx, reservation)
-		}); err != nil {
-			app.Logger().Error("Failed to deactivate content reservation", "entry_id", entry.Id, "error", err)
-			return p.renderError(engine, app, ia, e, canonicalErrorMessage(err, "Reservierung konnte nicht deaktiviert werden."))
-		}
-
-		redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
-	}
+	return p.entryFormAction(engine, app, ia, "Failed to deactivate content reservation", "Reservierung konnte nicht deaktiviert werden.", "",
+		func(_ *core.RequestEvent, _ *templating.Request, entry *dbmodels.Entry) error {
+			return runCanonicalMutation(app, ia, func(tx core.App, _ *canonical.MutationEffects) error {
+				reservation, err := dbmodels.ActiveContentNumberReservationForEntry(tx, entry.Id)
+				if err != nil {
+					return err
+				}
+				return store.DeactivateContentNumberReservation(tx, reservation)
+			})
+		})
 }
 
 func (p *AlmanachContentsEditPage) POSTRenumberPreserve(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
@@ -655,42 +600,21 @@ func (p *AlmanachContentsEditPage) POSTRenumberNew(engine *templating.Engine, ap
 }
 
 func (p *AlmanachContentsEditPage) postRenumberContents(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store, preserveNumbers bool) HandleFunc {
-	return func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		req := templating.NewRequest(e)
-
-		if err := e.Request.ParseForm(); err != nil {
-			return p.renderError(engine, app, ia, e, "Formulardaten ungültig.")
-		}
-		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
-			return p.renderError(engine, app, ia, e, err.Error())
-		}
-
-		entry, err := dbmodels.Entries_MusenalmID(app, id)
-		if err != nil {
-			return engine.Response404(e, err, nil)
-		}
-
-		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
-			if preserveNumbers {
-				_, err := store.ReassignEntryContentMusenalmIDsPreserveSet(tx, entry.Id)
-				return err
-			}
-			_, err := store.ReassignEntryContentMusenalmIDsNew(tx, entry.Id)
-			return err
-		}); err != nil {
-			app.Logger().Error("Failed to renumber contents", "entry_id", entry.Id, "preserve_numbers", preserveNumbers, "error", err)
-			return p.renderError(engine, app, ia, e, canonicalErrorMessage(err, "Beiträge konnten nicht neu nummeriert werden."))
-		}
-
-		if preserveNumbers {
-			setFlashSuccess(e, "Beiträge neu nummeriert. Vorhandene Nummern wurden neu zugeordnet.")
-		} else {
-			setFlashSuccess(e, "Beiträge neu nummeriert. Neue Nummern wurden vergeben.")
-		}
-		redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
-		return e.Redirect(http.StatusSeeOther, redirect)
+	flash := "Beiträge neu nummeriert. Neue Nummern wurden vergeben."
+	if preserveNumbers {
+		flash = "Beiträge neu nummeriert. Vorhandene Nummern wurden neu zugeordnet."
 	}
+	return p.entryFormAction(engine, app, ia, "Failed to renumber contents", "Beiträge konnten nicht neu nummeriert werden.", flash,
+		func(_ *core.RequestEvent, _ *templating.Request, entry *dbmodels.Entry) error {
+			return runCanonicalMutation(app, ia, func(tx core.App, _ *canonical.MutationEffects) error {
+				if preserveNumbers {
+					_, err := store.ReassignEntryContentMusenalmIDsPreserveSet(tx, entry.Id)
+					return err
+				}
+				_, err := store.ReassignEntryContentMusenalmIDsNew(tx, entry.Id)
+				return err
+			})
+		})
 }
 
 func (p *AlmanachContentsEditPage) POSTDelete(engine *templating.Engine, app core.App, ia pagemodels.IApp, store *canonical.Store) HandleFunc {
@@ -748,13 +672,32 @@ func (p *AlmanachContentsEditPage) POSTDelete(engine *templating.Engine, app cor
 				app.Logger().Error("Failed to render contents workspace after delete", "entry_id", entry.Id, "content_id", contentID, "error", err)
 				return e.String(http.StatusInternalServerError, "")
 			}
-			success := `<div hx-swap-oob="innerHTML:#global-toast"><p class="save-feedback save-feedback-success text-green-700 pointer-events-auto" data-autohide="true" aria-live="polite"><i class="ri-checkbox-circle-fill"></i> Beitrag gelöscht.</p></div>`
-			return e.HTML(http.StatusOK, workspaceHTML+success)
+			return e.HTML(http.StatusOK, workspaceHTML+toastSuccessOOB("Beitrag gelöscht."))
 		}
 
 		redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
 		return e.Redirect(http.StatusSeeOther, redirect)
 	}
+}
+
+func (p *AlmanachContentsEditPage) renderScansPanelResponse(engine *templating.Engine, app core.App, e *core.RequestEvent, req *templating.Request, id string, entry *dbmodels.Entry, content *dbmodels.Content, isHTMX bool, toastMsg string) error {
+	if !isHTMX {
+		return e.Redirect(http.StatusSeeOther, fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id))
+	}
+	if refreshed, err := dbmodels.Contents_IDs(app, []any{content.Id}); err == nil && len(refreshed) > 0 {
+		content = refreshed[0]
+	}
+	htmlPanel, err := p.renderTemplateToString(engine, TEMPLATE_ALMANACH_CONTENTS_IMAGES_PANEL, map[string]any{
+		"content":    content,
+		"entry":      entry,
+		"csrf_token": req.Session().Token,
+		"is_new":     false,
+	})
+	if err != nil {
+		app.Logger().Error("Failed to render images panel", "entry_id", entry.Id, "content_id", content.Id, "error", err)
+		return e.String(http.StatusInternalServerError, "")
+	}
+	return e.HTML(http.StatusOK, htmlPanel+toastSuccessOOB(toastMsg)+renderContentImagesCountOOB(content))
 }
 
 func (p *AlmanachContentsEditPage) POSTUploadScans(engine *templating.Engine, app core.App, store *canonical.Store) HandleFunc {
@@ -768,7 +711,6 @@ func (p *AlmanachContentsEditPage) POSTUploadScans(engine *templating.Engine, ap
 				return renderContentsImagesHTMXError(e, "Upload fehlgeschlagen.", isHTMX)
 			}
 		}
-
 		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
 			return renderContentsImagesHTMXError(e, "Upload fehlgeschlagen.", isHTMX)
 		}
@@ -782,61 +724,32 @@ func (p *AlmanachContentsEditPage) POSTUploadScans(engine *templating.Engine, ap
 		if err != nil {
 			return engine.Response404(e, err, nil)
 		}
-
 		contents, err := dbmodels.Contents_IDs(app, []any{contentID})
-		if err != nil || len(contents) == 0 {
+		if err != nil || len(contents) == 0 || contents[0].Entry() != entry.Id {
 			return renderContentsImagesHTMXError(e, "Beitrag nicht gefunden.", isHTMX)
 		}
 		content := contents[0]
-		if content.Entry() != entry.Id {
-			return renderContentsImagesHTMXError(e, "Beitrag nicht gefunden.", isHTMX)
-		}
 
 		files, err := e.FindUploadedFiles(dbmodels.SCAN_FIELD)
 		if err != nil || len(files) == 0 {
 			return renderContentsImagesHTMXError(e, "Bitte eine Datei auswaehlen.", isHTMX)
 		}
 
-		editorID := req.EditorUserID()
 		if err := app.RunInTransaction(func(tx core.App) error {
 			record, err := tx.FindRecordById(dbmodels.CONTENTS_TABLE, content.Id)
 			if err != nil {
 				return err
 			}
-			current := dbmodels.NewContent(record)
-			return store.UpdateContentScans(tx, current, canonical.ContentScansInput{
+			return store.UpdateContentScans(tx, dbmodels.NewContent(record), canonical.ContentScansInput{
 				UploadedFiles: files,
-				EditorID:      editorID,
+				EditorID:      req.EditorUserID(),
 			})
 		}); err != nil {
 			app.Logger().Error("Failed to upload scans", "entry_id", entry.Id, "content_id", content.Id, "error", err)
 			return renderContentsImagesHTMXError(e, "Upload fehlgeschlagen.", isHTMX)
 		}
 
-		if !isHTMX {
-			redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
-			return e.Redirect(http.StatusSeeOther, redirect)
-		}
-
-		if refreshed, err := dbmodels.Contents_IDs(app, []any{content.Id}); err == nil && len(refreshed) > 0 {
-			content = refreshed[0]
-		}
-
-		data := map[string]any{
-			"content":    content,
-			"entry":      entry,
-			"csrf_token": req.Session().Token,
-			"is_new":     false,
-		}
-		var builder strings.Builder
-		if err := engine.Render(&builder, TEMPLATE_ALMANACH_CONTENTS_IMAGES_PANEL, data, pagemodels.LAYOUT_FRAGMENT); err != nil {
-			app.Logger().Error("Failed to render images panel", "entry_id", entry.Id, "content_id", content.Id, "error", err)
-			return e.String(http.StatusInternalServerError, "")
-		}
-
-		success := `<div hx-swap-oob="innerHTML:#global-toast"><p class="save-feedback save-feedback-success text-green-700 pointer-events-auto" data-autohide="true" aria-live="polite"><i class="ri-checkbox-circle-fill"></i> Digitalisat gespeichert.</p></div>`
-		countOOB := renderContentImagesCountOOB(content)
-		return e.HTML(http.StatusOK, builder.String()+success+countOOB)
+		return p.renderScansPanelResponse(engine, app, e, req, id, entry, content, isHTMX, "Digitalisat gespeichert.")
 	}
 }
 
@@ -849,7 +762,6 @@ func (p *AlmanachContentsEditPage) POSTDeleteScan(engine *templating.Engine, app
 		if err := e.Request.ParseForm(); err != nil {
 			return renderContentsImagesHTMXError(e, "Loeschen fehlgeschlagen.", isHTMX)
 		}
-
 		if err := req.CheckCSRF(e.Request.FormValue("csrf_token")); err != nil {
 			return renderContentsImagesHTMXError(e, "Loeschen fehlgeschlagen.", isHTMX)
 		}
@@ -864,59 +776,30 @@ func (p *AlmanachContentsEditPage) POSTDeleteScan(engine *templating.Engine, app
 		if err != nil {
 			return engine.Response404(e, err, nil)
 		}
-
 		contents, err := dbmodels.Contents_IDs(app, []any{contentID})
-		if err != nil || len(contents) == 0 {
+		if err != nil || len(contents) == 0 || contents[0].Entry() != entry.Id {
 			return renderContentsImagesHTMXError(e, "Beitrag nicht gefunden.", isHTMX)
 		}
 		content := contents[0]
-		if content.Entry() != entry.Id {
-			return renderContentsImagesHTMXError(e, "Beitrag nicht gefunden.", isHTMX)
-		}
 		if !slices.Contains(content.Scans(), scan) {
 			return renderContentsImagesHTMXError(e, "Datei nicht gefunden.", isHTMX)
 		}
 
-		editorID := req.EditorUserID()
 		if err := app.RunInTransaction(func(tx core.App) error {
 			record, err := tx.FindRecordById(dbmodels.CONTENTS_TABLE, content.Id)
 			if err != nil {
 				return err
 			}
-			current := dbmodels.NewContent(record)
-			return store.UpdateContentScans(tx, current, canonical.ContentScansInput{
+			return store.UpdateContentScans(tx, dbmodels.NewContent(record), canonical.ContentScansInput{
 				DeleteScans: []string{scan},
-				EditorID:    editorID,
+				EditorID:    req.EditorUserID(),
 			})
 		}); err != nil {
 			app.Logger().Error("Failed to delete scan", "entry_id", entry.Id, "content_id", content.Id, "scan", scan, "error", err)
 			return renderContentsImagesHTMXError(e, "Loeschen fehlgeschlagen.", isHTMX)
 		}
 
-		if !isHTMX {
-			redirect := fmt.Sprintf(URL_ALMANACH_CONTENTS_EDIT_FORMAT, id)
-			return e.Redirect(http.StatusSeeOther, redirect)
-		}
-
-		if refreshed, err := dbmodels.Contents_IDs(app, []any{content.Id}); err == nil && len(refreshed) > 0 {
-			content = refreshed[0]
-		}
-
-		data := map[string]any{
-			"content":    content,
-			"entry":      entry,
-			"csrf_token": req.Session().Token,
-			"is_new":     false,
-		}
-		var builder strings.Builder
-		if err := engine.Render(&builder, TEMPLATE_ALMANACH_CONTENTS_IMAGES_PANEL, data, pagemodels.LAYOUT_FRAGMENT); err != nil {
-			app.Logger().Error("Failed to render images panel", "entry_id", entry.Id, "content_id", content.Id, "error", err)
-			return e.String(http.StatusInternalServerError, "")
-		}
-
-		success := `<div hx-swap-oob="innerHTML:#global-toast"><p class="save-feedback save-feedback-success text-green-700 pointer-events-auto" data-autohide="true" aria-live="polite"><i class="ri-checkbox-circle-fill"></i> Digitalisat gelöscht.</p></div>`
-		countOOB := renderContentImagesCountOOB(content)
-		return e.HTML(http.StatusOK, builder.String()+success+countOOB)
+		return p.renderScansPanelResponse(engine, app, e, req, id, entry, content, isHTMX, "Digitalisat gelöscht.")
 	}
 }
 

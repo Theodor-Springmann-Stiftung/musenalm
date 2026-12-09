@@ -76,10 +76,6 @@ func (p *SuchePage) Setup(router *router.Router[*core.RequestEvent], ia pagemode
 	return nil
 }
 
-func (p *SuchePage) SimpleSearchReihenRequest(app core.App, engine *templating.Engine, e *core.RequestEvent) error {
-	return engine.Response404(e, nil, nil)
-}
-
 func (p *SuchePage) SearchBeitraegeRequest(app *app.App, engine *templating.Engine, e *core.RequestEvent, params SearchParameters) error {
 	data := make(map[string]any)
 	filterparams := NewBeitraegeFilterParameters(e)
