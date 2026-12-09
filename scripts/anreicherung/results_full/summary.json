@@ -1,0 +1,35 @@
+{
+  "model": "gemini-decision-1",
+  "api_version": "v1beta",
+  "resolution": "high",
+  "import_data_dir": "2026-12-09-MUSENALM-DATA-vjo4ruy4",
+  "import_files_dir": "2026-12-09-MUSENALM-FILES-cbuc4fkh",
+  "abbrevs_summary": "Maler: pinx., p., pt., pin., pinxit, gemalt, gem. | Zeichnung: gezeichnet, gez., delineavit, del., delt., delin., de., d., scrip., scrips., scripsit | Vorlage und Stich: fecit, fec., fc., fct. | Stecher: sculpsit, sculps., sculp., scpt., sc., s., gestochen, gest., g., engraved, gravé | Steindruck: Lithography, Lithographie, Lithogr., Lith., lithographirt | Stahlstich: Stahl, Stahlstich",
+  "last_run_elapsed_seconds": 4.11,
+  "completed_at": "2026-12-09T16:27:21.309897+00:00",
+  "total_contents": 20911,
+  "with_scan": 20557,
+  "without_scan": 354,
+  "image_blocked_fallbacks": 15,
+  "errors": 0,
+  "total_kuenstler_relations": 20366,
+  "double_roles": 2030,
+  "media_distribution": {
+    "Stich": 18522,
+    "Lithographie": 756,
+    "Sonstiges": 1601,
+    "Malerei": 24,
+    "Zeichnung": 8
+  },
+  "role_assignments": {
+    "Zeichner:in": 9228,
+    "Stecher:in": 11550,
+    "Maler:in": 1186,
+    "Künstler:in": 370,
+    "Lithograph:in": 48,
+    "Druck": 29
+  },
+  "total_input_tokens": 145055383,
+  "total_output_tokens": 0,
+  "avg_latency_ms": 2613
+}

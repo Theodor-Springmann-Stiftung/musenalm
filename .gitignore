@@ -5,6 +5,7 @@ _tmp/
 .gocache/
 .gomodcache/
 import/Almanach-Bilder/
+import/
 Almanach-Bilder/
 musenalm-data/
 .playwright-cli/
@@ -21,3 +22,9 @@ out.log
 .codex
 .claude
 .agents
+.env
+scripts/anreicherung/.env
+scripts/anreicherung/.venv/
+scripts/anreicherung/results*/images/
+scripts/anreicherung/results*/results_data.js
+__pycache__/
