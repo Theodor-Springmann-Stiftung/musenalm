@@ -175,10 +175,8 @@ document.addEventListener("DOMContentLoaded", () => {
 	initAdminRuntime(document);
 });
 
-document.addEventListener("htmx:afterSwap", (event) => {
-	const root = event.detail?.target || document;
+document.addEventListener("htmx:afterSwap", () => {
 	pruneAdminSidebarDetails();
-	initAdminRuntime(root);
 });
 
 document.addEventListener("htmx:load", (event) => {

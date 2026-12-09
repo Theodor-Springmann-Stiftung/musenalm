@@ -1,0 +1,23 @@
+{{ $model := . }}
+
+<div id="alphabet" class="alphabet flex flex-row items-end text-xl"{{ if $model.oob_nav }} hx-swap-oob="outerHTML"{{ end }}>
+	{{ range $id, $r := $model.common.Letters }}
+		<a
+			class="odd:bg-stone-100 even:bg-zinc-100 mr-1 border-zinc-300 border-x border-t [&>a[aria-current='page']]:font-bold
+		px-2 no-underline transition-all duration-75
+		{{ if not $model.letter -}}inactive{{- end -}}"
+			:class="search ? 'inactive' : 'active'"
+			href="/reihen/?letter={{ $r }}"
+			hx-get="/reihen/results/?letter={{ $r }}&nav=1"
+			hx-push-url="/reihen/?letter={{ $r }}"
+			{{ if eq $model.letter $r }}aria-current="page"{{ end }}
+			hx-indicator="body"
+			hx-target="#reihenresults"
+			hx-swap="outerHTML show:none"
+			@click="search = ''"
+			>{{ $r }}</a
+		>
+	{{ end }}
+
+	<i class="ml-2 pb-1 ri-hourglass-2-fill request-indicator spinning"></i>
+</div>

@@ -73,7 +73,10 @@
 				}
 				const countEl = document.getElementById('admin-beitraege-count');
 				if (countEl) {
-					const currentCount = document.querySelectorAll('[data-role=&quot;beitraege-row&quot;]').length;
+					const headerCurrentCount = parseInt($event.detail.xhr.getResponseHeader('X-Current-Count') || '0', 10);
+					const currentCount = !Number.isNaN(headerCurrentCount) && headerCurrentCount > 0
+						? headerCurrentCount
+						: document.querySelectorAll('[data-role=&quot;beitraege-row&quot;]').length;
 					const format = (value) => new Intl.NumberFormat('de-DE').format(value);
 					const totalLabel = totalCount === 1 ? 'Beitrag' : 'Beiträge';
 					const groupsLabel = totalGroups ? ` in ${format(totalGroups)} Bänden` : '';

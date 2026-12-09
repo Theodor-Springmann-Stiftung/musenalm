@@ -1,0 +1,16 @@
+{{ $model := . }}
+
+<span id="reihen-search-context"{{ if $model.oob_nav }} hx-swap-oob="outerHTML"{{ end }}>
+	{{- if $model.letter -}}
+		<input type="hidden" name="letter" value="{{- $model.letter -}}" :disabled="search" />
+	{{- end -}}
+	{{- if and $model.result $model.result.Agent -}}
+		<input type="hidden" name="agent" value="{{- $model.result.Agent.MusenalmID -}}" :disabled="search" />
+	{{- end -}}
+	{{- if and $model.result $model.result.Place -}}
+		<input type="hidden" name="place" value="{{- $model.result.Place.MusenalmID -}}" :disabled="search" />
+	{{- end -}}
+	{{- if $model.year -}}
+		<input type="hidden" name="year" value="{{- $model.year -}}" :disabled="search" />
+	{{- end -}}
+</span>

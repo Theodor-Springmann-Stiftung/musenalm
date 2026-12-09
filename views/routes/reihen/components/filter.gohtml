@@ -10,12 +10,14 @@
 				class="min-h-[20rem] border-b border-zinc-300"
 				id="agent-list"
 				data-url="/reihen/?agent="
+				data-htmx-url="/reihen/results/?nav=1&agent="
+				data-htmx-target="#reihenresults"
+				data-active-param="agent"
 				data-placeholder="Personen und Körperschaften filtern..."></filter-list>
 		</div>
 	<script type="module">
 		let agentList = document.getElementById("agent-list");
 		if (agentList) {
-			agentList.items = {{ $model.common.Agents }};
 			agentList.setHREFFunc((item) => {
 				return String(item.musenalm_id ?? item.MusenalmID ?? item.id ?? "");
 			});
@@ -32,6 +34,8 @@
 						</span>
 						`;
 			});
+
+			agentList.items = {{ $model.common.Agents }};
 		}
 	</script>
 	{{ end }}
@@ -42,15 +46,19 @@
 			<filter-list
 				id="place-list"
 				data-url="/reihen/?place="
+				data-htmx-url="/reihen/results/?nav=1&place="
+				data-htmx-target="#reihenresults"
+				data-active-param="place"
 				data-placeholder="Erscheinungsorte filtern..."></filter-list>
 		</div>
 	<script type="module">
 		let placeList = document.getElementById("place-list");
 		if (placeList) {
-			placeList.items = {{ $model.common.Places }};
 			placeList.setHREFFunc((item) => {
 				return String(item.musenalm_id ?? item.MusenalmID ?? item.id ?? "");
 			});
+
+			placeList.items = {{ $model.common.Places }};
 		}
 	</script>
 	{{ end }}
@@ -61,14 +69,15 @@
 			<filter-list
 				id="year-list"
 				data-url="/reihen/?year="
+				data-htmx-url="/reihen/results/?nav=1&year="
+				data-htmx-target="#reihenresults"
+				data-active-param="year"
 				data-filterstart="true"
 				data-placeholder="Nach Geltungsjahren filtern..."></filter-list>
 		</div>
 	<script type="module">
 		let yearList = document.getElementById("year-list");
 		if (yearList) {
-			yearList.items = {{ $model.common.Years }};
-
 			yearList.setHREFFunc((item) => {
 				return String(item);
 			});
@@ -77,6 +86,8 @@
 				if (item === 0) return "ohne Jahr";
 				return String(item);
 			});
+
+			yearList.items = {{ $model.common.Years }};
 		}
 	</script>
 	{{ end }}

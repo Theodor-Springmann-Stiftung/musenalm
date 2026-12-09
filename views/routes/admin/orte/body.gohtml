@@ -186,7 +186,7 @@
 			</div>
 		</div>
 		<div class="admin-list-toolbar">
-			<div class="admin-list-toolbar-primary">
+			<div class="admin-list-toolbar-primary" hx-boost="false">
 				<div class="relative">
 					<details class="font-sans text-base list-none" @toggle="alphabetOpen = $el.open; if ($el.open) { closeOtherDropdowns($el); }">
 						<summary class="admin-list-filter-trigger flex items-center gap-2"
@@ -455,7 +455,8 @@
 			}
 		};
 
-		document.addEventListener("click", (event) => {
+		const pageShell = dialog.closest(".admin-page-shell") || document.getElementById("admin-main-content") || document;
+		pageShell.addEventListener("click", (event) => {
 			const button = event.target.closest("[data-role='orte-delete']");
 			if (!button) return;
 			event.preventDefault();

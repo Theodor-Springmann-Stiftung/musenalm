@@ -522,21 +522,26 @@ class="admin-page-shell font-sans pt-0 pb-8">
 				const list = root.querySelector('[data-role="filter-list"]');
 				if (!list || !input) return;
 				root.dataset.filterSearchBound = 'true';
-				input.addEventListener('input', () => {
+				const items = Array.from(list.querySelectorAll('[data-role="filter-item"]'))
+					.filter((item) => item.getAttribute('data-label') !== 'Alle')
+					.map((item) => ({ el: item, label: (item.getAttribute('data-label') || '').toLowerCase() }));
+				let timer = null;
+				const apply = () => {
 					const query = input.value.trim().toLowerCase();
-					list.querySelectorAll('[data-role="filter-item"]').forEach((item) => {
-						const label = (item.getAttribute('data-label') || '').toLowerCase();
-						if (item.getAttribute('data-label') === 'Alle') {
-							return;
-						}
-						item.classList.toggle('hidden', query !== '' && !label.includes(query));
-					});
+					for (let i = 0; i < items.length; i++) {
+						items[i].el.classList.toggle('hidden', query !== '' && !items[i].label.includes(query));
+					}
+				};
+				input.addEventListener('input', () => {
+					if (timer) clearTimeout(timer);
+					timer = setTimeout(apply, 60);
 				});
 			});
 		};
 
-		bindFilterSearch(document);
-		document.body.addEventListener('htmx:afterSwap', (event) => {
+		const pageShell = document.querySelector('.admin-page-shell') || document.body;
+		bindFilterSearch(pageShell);
+		pageShell.addEventListener('htmx:afterSwap', (event) => {
 			const target = event.target?.closest?.('[data-role="reihen-filter"]') || event.target;
 			bindFilterSearch(target);
 		});
@@ -617,7 +622,8 @@ class="admin-page-shell font-sans pt-0 pb-8">
 			}
 		};
 
-		document.addEventListener("click", handleDeleteClick, true);
+		const pageShell = dialog.closest(".admin-page-shell") || document.getElementById("admin-main-content") || document;
+		pageShell.addEventListener("click", handleDeleteClick, true);
 
 		if (cancelBtn) cancelBtn.addEventListener("click", closeDialog);
 		dialog.addEventListener("cancel", closeDialog);

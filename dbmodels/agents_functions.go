@@ -242,13 +242,24 @@ func PublicAgents_IDs(app core.App, ids []any) ([]*Agent, error) {
 
 // PublicAgentIDSet returns the subset of the given IDs that are publicly visible.
 func PublicAgentIDSet(app core.App, ids []any) (map[string]struct{}, error) {
-	agents, err := PublicAgents_IDs(app, ids)
+	if len(ids) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	rows := []struct {
+		ID string `db:"id"`
+	}{}
+	err := app.DB().
+		Select(ID_FIELD).
+		From(AGENTS_TABLE).
+		Where(dbx.In(ID_FIELD, ids...)).
+		AndWhere(dbx.Not(dbx.HashExp{EDITSTATE_FIELD: "ToDo"})).
+		All(&rows)
 	if err != nil {
 		return nil, err
 	}
-	set := make(map[string]struct{}, len(agents))
-	for _, a := range agents {
-		set[a.Id] = struct{}{}
+	set := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		set[row.ID] = struct{}{}
 	}
 	return set, nil
 }

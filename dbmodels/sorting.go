@@ -82,28 +82,31 @@ func Sort_Entries_MusenalmID(entries []*Entry) {
 // Sort_Entries_Signatur sorts entries by their lowest signature (identifier) alphabetically
 // Entries with no items sort last, entries with items but empty identifiers also sort last
 func Sort_Entries_Signatur(entries []*Entry, itemsMap map[string][]*Item) {
+	if len(entries) <= 1 {
+		return
+	}
 	collator := collate.New(language.German)
+	lowestSig := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		var best string
+		for _, item := range itemsMap[entry.Id] {
+			if item == nil {
+				continue
+			}
+			sig := item.Identifier()
+			if sig != "" && (best == "" || collator.CompareString(sig, best) < 0) {
+				best = sig
+			}
+		}
+		lowestSig[entry.Id] = best
+	}
+
 	slices.SortFunc(entries, func(i, j *Entry) int {
-		iItems := itemsMap[i.Id]
-		jItems := itemsMap[j.Id]
-
-		// Find lowest signature for entry i
-		var iLowestSig string
-		for _, item := range iItems {
-			sig := item.Identifier()
-			if sig != "" && (iLowestSig == "" || collator.CompareString(sig, iLowestSig) < 0) {
-				iLowestSig = sig
-			}
-		}
-
-		// Find lowest signature for entry j
-		var jLowestSig string
-		for _, item := range jItems {
-			sig := item.Identifier()
-			if sig != "" && (jLowestSig == "" || collator.CompareString(sig, jLowestSig) < 0) {
-				jLowestSig = sig
-			}
-		}
+		iLowestSig := lowestSig[i.Id]
+		jLowestSig := lowestSig[j.Id]
 
 		// Entries without signatures sort last
 		if iLowestSig == "" && jLowestSig == "" {

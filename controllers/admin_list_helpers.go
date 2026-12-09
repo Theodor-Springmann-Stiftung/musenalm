@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"slices"
 	"strings"
 	"time"
 
@@ -66,20 +65,22 @@ func paginatedQueryWindow(offset, totalCount, pageSize int, showAggregated bool)
 	return start, limit, endIndex, endIndex, endIndex < totalCount
 }
 
+var validAdminLetters = func() map[string]bool {
+	m := make(map[string]bool, len(adminAlphabet))
+	for _, l := range adminAlphabet {
+		m[l] = true
+	}
+	return m
+}()
+
 func anySliceFromStringSet(items map[string]struct{}) []any {
 	if len(items) == 0 {
 		return nil
 	}
 
-	keys := make([]string, 0, len(items))
+	result := make([]any, 0, len(items))
 	for item := range items {
-		keys = append(keys, item)
-	}
-	slices.Sort(keys)
-
-	result := make([]any, 0, len(keys))
-	for _, key := range keys {
-		result = append(result, key)
+		result = append(result, item)
 	}
 	return result
 }

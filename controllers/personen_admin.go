@@ -5,9 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Theodor-Springmann-Stiftung/musenalm/app"
+	musapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
-	"github.com/Theodor-Springmann-Stiftung/musenalm/middleware"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/pagemodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -44,21 +43,21 @@ func init() {
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
 	}
-	app.Register(pp)
+	musapp.Register(pp)
 }
 
 func (p *PersonenAdminPage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
 	app := ia.Core()
+	musenalmApp, _ := ia.(*musapp.App)
 	rg := router.Group(URL_PERSONEN_ADMIN)
-	rg.BindFunc(middleware.Authenticated(app))
-	rg.GET("", p.handlePage(engine, app))
-	rg.GET("results/", p.handleResults(engine, app))
-	rg.GET("more/", p.handleMore(engine, app))
+	rg.GET("", p.handlePage(engine, app, musenalmApp))
+	rg.GET("results/", p.handleResults(engine, app, musenalmApp))
+	rg.GET("more/", p.handleMore(engine, app, musenalmApp))
 	rg.GET("delete-info/{id}", p.handleDeleteInfo(engine, app))
 	return nil
 }
 
-func (p *PersonenAdminPage) handlePage(engine *templating.Engine, app core.App) HandleFunc {
+func (p *PersonenAdminPage) handlePage(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		req := templating.NewRequest(e)
 		if req.User() == nil {
@@ -66,7 +65,7 @@ func (p *PersonenAdminPage) handlePage(engine *templating.Engine, app core.App) 
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, e, req, true)
+		data, err := p.buildResultData(app, musenalmApp, e, req, true, true)
 		if err != nil {
 			return engine.Response404(e, err, data)
 		}
@@ -74,7 +73,7 @@ func (p *PersonenAdminPage) handlePage(engine *templating.Engine, app core.App) 
 	}
 }
 
-func (p *PersonenAdminPage) handleResults(engine *templating.Engine, app core.App) HandleFunc {
+func (p *PersonenAdminPage) handleResults(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		req := templating.NewRequest(e)
 		if req.User() == nil {
@@ -82,7 +81,7 @@ func (p *PersonenAdminPage) handleResults(engine *templating.Engine, app core.Ap
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, e, req, true)
+		data, err := p.buildResultData(app, musenalmApp, e, req, true, false)
 		if err != nil {
 			return engine.Response404(e, err, data)
 		}
@@ -90,7 +89,7 @@ func (p *PersonenAdminPage) handleResults(engine *templating.Engine, app core.Ap
 	}
 }
 
-func (p *PersonenAdminPage) handleMore(engine *templating.Engine, app core.App) HandleFunc {
+func (p *PersonenAdminPage) handleMore(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		req := templating.NewRequest(e)
 		if req.User() == nil {
@@ -98,7 +97,7 @@ func (p *PersonenAdminPage) handleMore(engine *templating.Engine, app core.App) 
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, e, req, false)
+		data, err := p.buildResultData(app, musenalmApp, e, req, false, false)
 		if err != nil {
 			return engine.Response404(e, err, data)
 		}
@@ -155,7 +154,7 @@ func (p *PersonenAdminPage) handleDeleteInfo(engine *templating.Engine, app core
 	}
 }
 
-func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, req *templating.Request, showAggregated bool) (map[string]any, error) {
+func (p *PersonenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App, e *core.RequestEvent, req *templating.Request, showAggregated bool, includePageMeta bool) (map[string]any, error) {
 	data := map[string]any{}
 
 	offset := 0
@@ -174,27 +173,13 @@ func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, 
 	if corp != "" && corp != "person" && corp != "org" {
 		corp = ""
 	}
-
-	validProfessions := map[string]struct{}{
-		"musik":   {},
-		"text":    {},
-		"graphik": {},
-		"hrsg":    {},
-	}
-	if profession != "" {
-		if _, ok := validProfessions[profession]; !ok {
-			profession = ""
-		}
+	if profession != "" && professionLabelForValue(profession) == "" {
+		profession = ""
 	}
 
-	letters := adminAlphabet
-	validLetters := make(map[string]struct{}, len(letters))
-	for _, ch := range letters {
-		validLetters[ch] = struct{}{}
-	}
 	if letter != "" {
 		letter = normalizeAdminLetter(letter)
-		if _, ok := validLetters[letter]; !ok {
+		if !validAdminLetters[letter] {
 			letter = ""
 		}
 	}
@@ -227,17 +212,24 @@ func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, 
 		data["status"] = status
 		data["corp"] = corp
 		data["profession"] = profession
-		data["letters"] = letters
 		data["csrf_token"] = req.Session().Token
-		data["filter_statuses"] = buildNonEntryStatusFilters()
-		data["filter_status_labels"] = buildNonEntryStatusLabelMap()
-		data["filter_professions"] = buildAdminAgentProfessionFilters()
-		data["filter_profession_labels"] = buildAdminAgentProfessionLabelMap()
+		if includePageMeta {
+			data["letters"] = adminAlphabet
+			data["filter_statuses"] = buildNonEntryStatusFilters()
+			data["filter_status_labels"] = buildNonEntryStatusLabelMap()
+			data["filter_professions"] = buildAdminAgentProfessionFilters()
+			data["filter_profession_labels"] = buildAdminAgentProfessionLabelMap()
+		}
 		return data, nil
 	}
 
+	var filteredIDList []any
+	if filteredIDs != nil {
+		filteredIDList = anySliceFromStringSet(filteredIDs)
+	}
+
 	var totalCount64 int64
-	if err := buildAdminPersonenQuery(app, status, corp, profession, letter, filteredIDs).
+	if err := buildAdminPersonenQuery(app, status, corp, profession, letter, filteredIDList).
 		Select("COUNT(*)").
 		Row(&totalCount64); err != nil {
 		return data, err
@@ -247,8 +239,8 @@ func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, 
 	queryOffset, limit, currentCount, nextOffset, hasMore := paginatedQueryWindow(offset, totalCount, PERSONEN_ADMIN_PAGE_SIZE, showAggregated)
 	pageAgents := []*dbmodels.Agent{}
 	if limit > 0 {
-		if err := buildAdminPersonenQuery(app, status, corp, profession, letter, filteredIDs).
-			OrderBy(dbmodels.AGENTS_NAME_FIELD, dbmodels.ID_FIELD).
+		if err := buildAdminPersonenQuery(app, status, corp, profession, letter, filteredIDList).
+			OrderBy("[["+dbmodels.AGENTS_NAME_FIELD+"]] COLLATE NOCASE", dbmodels.ID_FIELD).
 			Limit(int64(limit)).
 			Offset(int64(queryOffset)).
 			All(&pageAgents); err != nil {
@@ -257,16 +249,17 @@ func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, 
 	}
 
 	ids := make([]any, 0, len(pageAgents))
+	editorIDs := make([]string, 0, len(pageAgents))
 	for _, agent := range pageAgents {
 		if agent == nil {
 			continue
 		}
 		ids = append(ids, agent.Id)
+		editorIDs = append(editorIDs, agent.Editor())
 	}
 
 	bandCounts := map[string]int{}
 	contentCounts := map[string]int{}
-	editorIDs := make([]string, 0, len(pageAgents))
 	if len(ids) > 0 {
 		var err error
 		bandCounts, err = dbmodels.CountAgentsBaende(app, ids)
@@ -278,13 +271,7 @@ func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, 
 			return data, err
 		}
 	}
-	for _, agent := range pageAgents {
-		if agent == nil {
-			continue
-		}
-		editorIDs = append(editorIDs, agent.Editor())
-	}
-	editorNames, err := loadAdminEditorNames(app, editorIDs)
+	editorNames, err := loadAdminEditorNamesCached(app, musenalmApp, editorIDs)
 	if err != nil {
 		return data, err
 	}
@@ -305,17 +292,46 @@ func (p *PersonenAdminPage) buildResultData(app core.App, e *core.RequestEvent, 
 	data["status"] = status
 	data["corp"] = corp
 	data["profession"] = profession
-	data["letters"] = letters
 	data["csrf_token"] = req.Session().Token
-	data["filter_statuses"] = buildNonEntryStatusFilters()
-	data["filter_status_labels"] = buildNonEntryStatusLabelMap()
-	data["filter_professions"] = buildAdminAgentProfessionFilters()
-	data["filter_profession_labels"] = buildAdminAgentProfessionLabelMap()
+	if includePageMeta {
+		data["letters"] = adminAlphabet
+		data["filter_statuses"] = buildNonEntryStatusFilters()
+		data["filter_status_labels"] = buildNonEntryStatusLabelMap()
+		data["filter_professions"] = buildAdminAgentProfessionFilters()
+		data["filter_profession_labels"] = buildAdminAgentProfessionLabelMap()
+	}
 
 	return data, nil
 }
 
-func buildAdminPersonenQuery(app core.App, status, corp, profession, letter string, filteredIDs map[string]struct{}) *dbx.SelectQuery {
+func loadAdminEditorNamesCached(app core.App, musenalmApp *musapp.App, editorIDs []string) (map[string]string, error) {
+	if musenalmApp != nil {
+		if cache, err := musenalmApp.EnsureBaendeCache(); err == nil && cache != nil && cache.Users != nil {
+			names := make(map[string]string, len(editorIDs))
+			for _, id := range editorIDs {
+				if id == "" {
+					continue
+				}
+				if _, done := names[id]; done {
+					continue
+				}
+				if u := cache.Users[id]; u != nil {
+					name := strings.TrimSpace(u.Name())
+					if name == "" {
+						name = strings.TrimSpace(u.Email())
+					}
+					if name != "" {
+						names[id] = name
+					}
+				}
+			}
+			return names, nil
+		}
+	}
+	return loadAdminEditorNames(app, editorIDs)
+}
+
+func buildAdminPersonenQuery(app core.App, status, corp, profession, letter string, filteredIDList []any) *dbx.SelectQuery {
 	query := app.RecordQuery(dbmodels.AGENTS_TABLE)
 	if status != "" {
 		query = query.AndWhere(dbx.HashExp{dbmodels.EDITSTATE_FIELD: status})
@@ -334,40 +350,61 @@ func buildAdminPersonenQuery(app core.App, status, corp, profession, letter stri
 	if letter != "" {
 		query = query.AndWhere(adminInitialFilterExp(dbmodels.AGENTS_NAME_FIELD, letter))
 	}
-	if filteredIDs != nil {
-		query = query.AndWhere(dbx.HashExp{dbmodels.ID_FIELD: anySliceFromStringSet(filteredIDs)})
+	if filteredIDList != nil {
+		query = query.AndWhere(dbx.In(dbmodels.ID_FIELD, filteredIDList...))
 	}
 	return query
 }
 
 func searchAdminAgentIDs(app core.App, search string) (map[string]struct{}, bool, error) {
 	result := map[string]struct{}{}
-
-	agents, err := dbmodels.FTS5SearchAgents(app, search)
-	if err != nil {
-		return nil, false, err
+	trimmed := strings.TrimSpace(search)
+	if trimmed == "" {
+		return result, false, nil
 	}
-	if len(agents) > 0 {
-		for _, agent := range agents {
-			if agent != nil {
-				result[agent.Id] = struct{}{}
+
+	req := dbmodels.IntoQueryRequests(
+		[]string{
+			dbmodels.AGENTS_NAME_FIELD,
+			dbmodels.AGENTS_PSEUDONYMS_FIELD,
+			dbmodels.REFERENCES_FIELD,
+			dbmodels.AGENTS_BIOGRAPHICAL_DATA_FIELD,
+			dbmodels.ANNOTATION_FIELD,
+		},
+		dbmodels.NormalizeQuery(trimmed),
+	)
+	if len(req) > 0 {
+		hits, err := dbmodels.FTS5Search(app, dbmodels.AGENTS_TABLE, req...)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(hits) > 0 {
+			for _, hit := range hits {
+				if hit != nil && hit.ID != "" {
+					result[hit.ID] = struct{}{}
+				}
 			}
+			return result, true, nil
 		}
-		return result, true, nil
 	}
 
-	agents, altAgents, err := dbmodels.BasicSearchAgents(app, search)
-	if err != nil {
+	rows := []struct {
+		ID string `db:"id"`
+	}{}
+	if err := app.DB().
+		Select(dbmodels.ID_FIELD).
+		From(dbmodels.AGENTS_TABLE).
+		Where(dbx.Or(
+			dbx.Like(dbmodels.AGENTS_NAME_FIELD, trimmed).Match(true, true),
+			dbx.Like(dbmodels.AGENTS_PSEUDONYMS_FIELD, trimmed).Match(true, true),
+			dbx.Like(dbmodels.ANNOTATION_FIELD, trimmed).Match(true, true),
+		)).
+		All(&rows); err != nil {
 		return nil, false, err
 	}
-	for _, agent := range agents {
-		if agent != nil {
-			result[agent.Id] = struct{}{}
-		}
-	}
-	for _, agent := range altAgents {
-		if agent != nil {
-			result[agent.Id] = struct{}{}
+	for _, row := range rows {
+		if row.ID != "" {
+			result[row.ID] = struct{}{}
 		}
 	}
 

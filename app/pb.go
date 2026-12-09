@@ -91,6 +91,11 @@ type App struct {
 	placeOrderCacheRefreshMutex         sync.Mutex
 	placeOrderCacheRefreshRun           bool
 	placeOrderCacheRefreshQueued        bool
+	reihenCommonCache                   atomic.Pointer[ReihenCommonCache]
+	reihenCommonCacheBuildMutex         sync.Mutex
+	reihenCommonCacheRefreshMutex       sync.Mutex
+	reihenCommonCacheRefreshRun         bool
+	reihenCommonCacheRefreshQueued      bool
 	displayCache                        *DisplayCache
 	displayCacheRefreshMutex            sync.Mutex
 	displayCacheRefreshRun              bool
@@ -106,19 +111,36 @@ type App struct {
 	contentAgentOrderCacheBuildFunc     func() (*OrderedIDsCache, error)
 	seriesOrderCacheBuildFunc           func() (*OrderedIDsCache, error)
 	placeOrderCacheBuildFunc            func() (*OrderedIDsCache, error)
+	reihenCommonCacheBuildFunc          func() (*ReihenCommonCache, error)
 	canonicalStore                      *canonical.Store
 }
 
 type BaendeCache struct {
-	Entries       []*dbmodels.Entry
-	SortedEntries map[string][]*dbmodels.Entry
-	Users         map[string]*dbmodels.User
-	CachedAt      time.Time
+	Entries          []*dbmodels.Entry
+	EntriesByID      map[string]*dbmodels.Entry
+	SortedEntries    map[string][]*dbmodels.Entry
+	Users            map[string]*dbmodels.User
+	Years            []int
+	PlaceEntryCounts map[string]int
+	CachedAt         time.Time
 }
 
 type OrderedIDsCache struct {
 	IDs      []string
+	Ranks    map[string]int
 	CachedAt time.Time
+}
+
+func newOrderedIDsCache(ids []string) *OrderedIDsCache {
+	ranks := make(map[string]int, len(ids))
+	for i, id := range ids {
+		ranks[id] = i
+	}
+	return &OrderedIDsCache{
+		IDs:      ids,
+		Ranks:    ranks,
+		CachedAt: time.Now(),
+	}
 }
 
 type EntrySummary struct {
@@ -266,7 +288,9 @@ func (app *App) Serve() error {
 		app.ScheduleContentAgentOrderCacheRebuild()
 		app.ScheduleSeriesOrderCacheRebuild()
 		app.SchedulePlaceOrderCacheRebuild()
+		app.ScheduleReihenCommonCacheRebuild()
 		app.ScheduleDisplayCacheRebuild()
+		ScheduleSortedEntriesCacheRebuild(e.App)
 		return e.Next()
 	})
 	return app.PB.Start()
@@ -1066,11 +1090,43 @@ func (app *App) buildBaendeCache() (*BaendeCache, error) {
 
 	sortedEntries := buildBaendeSortedEntries(entries)
 
+	entriesByID := make(map[string]*dbmodels.Entry, len(entries))
+	yearSet := make(map[int]struct{})
+	placeEntryCounts := make(map[string]int)
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		entriesByID[entry.Id] = entry
+		if y := entry.Year(); y != 0 {
+			yearSet[y] = struct{}{}
+		}
+		seenPlaces := make(map[string]struct{}, len(entry.Places()))
+		for _, pid := range entry.Places() {
+			if pid == "" {
+				continue
+			}
+			if _, ok := seenPlaces[pid]; ok {
+				continue
+			}
+			seenPlaces[pid] = struct{}{}
+			placeEntryCounts[pid]++
+		}
+	}
+	years := make([]int, 0, len(yearSet))
+	for y := range yearSet {
+		years = append(years, y)
+	}
+	sort.Ints(years)
+
 	return &BaendeCache{
-		Entries:       entries,
-		SortedEntries: sortedEntries,
-		Users:         usersMap,
-		CachedAt:      time.Now(),
+		Entries:          entries,
+		EntriesByID:      entriesByID,
+		SortedEntries:    sortedEntries,
+		Users:            usersMap,
+		Years:            years,
+		PlaceEntryCounts: placeEntryCounts,
+		CachedAt:         time.Now(),
 	}, nil
 }
 
@@ -1350,13 +1406,23 @@ func (app *App) rebuildSeriesOrderCache() (*OrderedIDsCache, error) {
 
 func (app *App) nextSeriesOrderCacheSnapshot() (*OrderedIDsCache, error) {
 	if app.seriesOrderCacheBuildFunc != nil {
-		return app.seriesOrderCacheBuildFunc()
+		cache, err := app.seriesOrderCacheBuildFunc()
+		if err != nil {
+			return nil, err
+		}
+		if cache != nil && cache.Ranks == nil && len(cache.IDs) > 0 {
+			cache.Ranks = make(map[string]int, len(cache.IDs))
+			for i, id := range cache.IDs {
+				cache.Ranks[id] = i
+			}
+		}
+		return cache, nil
 	}
 	ids, err := buildOrderedSeriesIDs(app.PB.App)
 	if err != nil {
 		return nil, err
 	}
-	return &OrderedIDsCache{IDs: ids, CachedAt: time.Now()}, nil
+	return newOrderedIDsCache(ids), nil
 }
 
 func (app *App) GetSeriesOrderIDs() ([]string, error) {
@@ -1365,6 +1431,14 @@ func (app *App) GetSeriesOrderIDs() ([]string, error) {
 		return nil, err
 	}
 	return cache.IDs, nil
+}
+
+func (app *App) GetSeriesOrderRanks() (map[string]int, error) {
+	cache, err := app.EnsureSeriesOrderCache()
+	if err != nil {
+		return nil, err
+	}
+	return cache.Ranks, nil
 }
 
 func (app *App) ResetPlaceOrderCache() {

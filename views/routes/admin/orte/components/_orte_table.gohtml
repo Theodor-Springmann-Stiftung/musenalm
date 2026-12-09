@@ -30,44 +30,52 @@
 		const toggleRoot = document.querySelector('[data-role="orte-column-toggle"]');
 		if (!toggleRoot) return;
 		const storageKey = "orte-columns-v1";
-		let saved = null;
-		try {
-			saved = JSON.parse(localStorage.getItem(storageKey) || "null");
-		} catch {
-			saved = null;
-		}
 		const checkboxes = toggleRoot.querySelectorAll('input[type="checkbox"][data-col]');
-		const applyColumnVisibility = () => {
+		const applyColumnVisibility = (scope = document) => {
 			checkboxes.forEach((checkbox) => {
 				const col = checkbox.getAttribute("data-col");
 				const visible = checkbox.checked;
-				document.querySelectorAll(`.col-${col}`).forEach((el) => {
+				scope.querySelectorAll(`.col-${col}`).forEach((el) => {
 					el.classList.toggle("hidden", !visible);
 				});
 			});
 		};
 		window.applyOrteColumnVisibility = applyColumnVisibility;
 
-		checkboxes.forEach((checkbox) => {
-			const col = checkbox.getAttribute("data-col");
-			if (saved && typeof saved[col] === "boolean") {
-				checkbox.checked = saved[col];
+		if (!toggleRoot.dataset.orteColumnsBound) {
+			toggleRoot.dataset.orteColumnsBound = "true";
+			let saved = null;
+			try {
+				saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+			} catch {
+				saved = null;
 			}
-			checkbox.addEventListener("change", () => {
-				const nextState = {};
-				checkboxes.forEach((cb) => {
-					const key = cb.getAttribute("data-col");
-					nextState[key] = cb.checked;
+			checkboxes.forEach((checkbox) => {
+				const col = checkbox.getAttribute("data-col");
+				if (saved && typeof saved[col] === "boolean") {
+					checkbox.checked = saved[col];
+				}
+				checkbox.addEventListener("change", () => {
+					const nextState = {};
+					checkboxes.forEach((cb) => {
+						const key = cb.getAttribute("data-col");
+						nextState[key] = cb.checked;
+					});
+					localStorage.setItem(storageKey, JSON.stringify(nextState));
+					applyColumnVisibility(document);
 				});
-				localStorage.setItem(storageKey, JSON.stringify(nextState));
-				applyColumnVisibility();
 			});
-		});
-		applyColumnVisibility();
-		if (!document.body.dataset.orteColumnsBound) {
-			document.body.dataset.orteColumnsBound = "true";
-			document.body.addEventListener("htmx:afterSwap", () => {
-				window.applyOrteColumnVisibility?.();
+		}
+
+		const resultsRoot = document.getElementById("orte-results");
+		applyColumnVisibility(resultsRoot || document);
+
+		if (!document.body.dataset.orteColumnsSwapBound) {
+			document.body.dataset.orteColumnsSwapBound = "true";
+			document.body.addEventListener("htmx:afterSwap", (event) => {
+				const target = event.detail?.target;
+				if (!target || target.id !== "orte-table-body") return;
+				window.applyOrteColumnVisibility?.(target);
 			});
 		}
 	})();

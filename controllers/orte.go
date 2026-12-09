@@ -5,9 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Theodor-Springmann-Stiftung/musenalm/app"
+	musapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
-	"github.com/Theodor-Springmann-Stiftung/musenalm/middleware"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/pagemodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -26,7 +25,7 @@ func init() {
 			Layout:   pagemodels.LAYOUT_LOGIN_PAGES,
 		},
 	}
-	app.Register(op)
+	musapp.Register(op)
 }
 
 type OrtePage struct {
@@ -40,15 +39,15 @@ type OrteResult struct {
 
 func (p *OrtePage) Setup(router *router.Router[*core.RequestEvent], ia pagemodels.IApp, engine *templating.Engine) error {
 	app := ia.Core()
+	musenalmApp, _ := ia.(*musapp.App)
 	rg := router.Group(URL_ORTE)
-	rg.BindFunc(middleware.Authenticated(app))
-	rg.GET("", p.handlePage(engine, app))
-	rg.GET("results/", p.handleResults(engine, app))
-	rg.GET("more/", p.handleMore(engine, app))
+	rg.GET("", p.handlePage(engine, app, musenalmApp))
+	rg.GET("results/", p.handleResults(engine, app, musenalmApp))
+	rg.GET("more/", p.handleMore(engine, app, musenalmApp))
 	return nil
 }
 
-func (p *OrtePage) handlePage(engine *templating.Engine, app core.App) HandleFunc {
+func (p *OrtePage) handlePage(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		req := templating.NewRequest(e)
 		if req.User() == nil {
@@ -56,7 +55,7 @@ func (p *OrtePage) handlePage(engine *templating.Engine, app core.App) HandleFun
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, e, req, true)
+		data, err := p.buildResultData(app, musenalmApp, e, req, true, true)
 		if err != nil {
 			return engine.Response500(e, err, data)
 		}
@@ -65,7 +64,7 @@ func (p *OrtePage) handlePage(engine *templating.Engine, app core.App) HandleFun
 	}
 }
 
-func (p *OrtePage) handleResults(engine *templating.Engine, app core.App) HandleFunc {
+func (p *OrtePage) handleResults(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		req := templating.NewRequest(e)
 		if req.User() == nil {
@@ -73,7 +72,7 @@ func (p *OrtePage) handleResults(engine *templating.Engine, app core.App) Handle
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, e, req, true)
+		data, err := p.buildResultData(app, musenalmApp, e, req, true, false)
 		if err != nil {
 			return engine.Response500(e, err, data)
 		}
@@ -86,7 +85,7 @@ func (p *OrtePage) handleResults(engine *templating.Engine, app core.App) Handle
 	}
 }
 
-func (p *OrtePage) handleMore(engine *templating.Engine, app core.App) HandleFunc {
+func (p *OrtePage) handleMore(engine *templating.Engine, app core.App, musenalmApp *musapp.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
 		req := templating.NewRequest(e)
 		if req.User() == nil {
@@ -94,7 +93,7 @@ func (p *OrtePage) handleMore(engine *templating.Engine, app core.App) HandleFun
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, e, req, false)
+		data, err := p.buildResultData(app, musenalmApp, e, req, false, false)
 		if err != nil {
 			return engine.Response500(e, err, data)
 		}
@@ -116,7 +115,7 @@ func (p *OrtePage) handleMore(engine *templating.Engine, app core.App) HandleFun
 	}
 }
 
-func (p *OrtePage) buildResultData(app core.App, e *core.RequestEvent, req *templating.Request, showAggregated bool) (map[string]any, error) {
+func (p *OrtePage) buildResultData(app core.App, musenalmApp *musapp.App, e *core.RequestEvent, req *templating.Request, showAggregated bool, includePageMeta bool) (map[string]any, error) {
 	data := map[string]any{}
 
 	offset := 0
@@ -134,13 +133,9 @@ func (p *OrtePage) buildResultData(app core.App, e *core.RequestEvent, req *temp
 		fictional = ""
 	}
 
-	validLetters := make(map[string]struct{}, len(adminAlphabet))
-	for _, ch := range adminAlphabet {
-		validLetters[ch] = struct{}{}
-	}
 	if letter != "" {
 		letter = normalizeAdminLetter(letter)
-		if _, ok := validLetters[letter]; !ok {
+		if !validAdminLetters[letter] {
 			letter = ""
 		}
 	}
@@ -157,7 +152,7 @@ func (p *OrtePage) buildResultData(app core.App, e *core.RequestEvent, req *temp
 	pagePlaces := []*dbmodels.Place{}
 	if limit > 0 {
 		if err := buildAdminOrteQuery(app, search, letter, status, fictional).
-			OrderBy(dbmodels.PLACES_NAME_FIELD, dbmodels.ID_FIELD).
+			OrderBy("[["+dbmodels.PLACES_NAME_FIELD+"]] COLLATE NOCASE", dbmodels.ID_FIELD).
 			Limit(int64(limit)).
 			Offset(int64(queryOffset)).
 			All(&pagePlaces); err != nil {
@@ -165,29 +160,37 @@ func (p *OrtePage) buildResultData(app core.App, e *core.RequestEvent, req *temp
 		}
 	}
 
+	bcount := make(map[string]int, len(pagePlaces))
+	editorIDs := make([]string, 0, len(pagePlaces))
+	var cachedPlaceCounts map[string]int
+	if musenalmApp != nil {
+		if cache, err := musenalmApp.EnsureBaendeCache(); err == nil && cache != nil {
+			cachedPlaceCounts = cache.PlaceEntryCounts
+		}
+	}
 	countIDs := make([]any, 0, len(pagePlaces))
 	for _, place := range pagePlaces {
-		if place != nil {
+		if place == nil {
+			continue
+		}
+		editorIDs = append(editorIDs, place.Editor())
+		if cachedPlaceCounts != nil {
+			if c := cachedPlaceCounts[place.Id]; c > 0 {
+				bcount[place.Id] = c
+			}
+		} else {
 			countIDs = append(countIDs, place.Id)
 		}
 	}
-
-	bcount := map[string]int{}
-	editorIDs := make([]string, 0, len(pagePlaces))
-	if len(countIDs) > 0 {
+	if cachedPlaceCounts == nil && len(countIDs) > 0 {
 		counts, err := dbmodels.CountPlacesBaende(app, countIDs)
 		if err != nil {
 			return data, err
 		}
 		bcount = counts
 	}
-	for _, place := range pagePlaces {
-		if place == nil {
-			continue
-		}
-		editorIDs = append(editorIDs, place.Editor())
-	}
-	editorNames, err := loadAdminEditorNames(app, editorIDs)
+
+	editorNames, err := loadAdminEditorNamesCached(app, musenalmApp, editorIDs)
 	if err != nil {
 		return data, err
 	}
@@ -203,10 +206,10 @@ func (p *OrtePage) buildResultData(app core.App, e *core.RequestEvent, req *temp
 	data["letter"] = letter
 	data["status"] = status
 	data["fictional"] = fictional
-	data["letters"] = adminAlphabet
 	data["csrf_token"] = req.Session().Token
-	data["filter_statuses"] = buildNonEntryStatusFilters()
-	data["filter_status_labels"] = buildNonEntryStatusLabelMap()
+	if includePageMeta {
+		data["filter_statuses"] = buildNonEntryStatusFilters()
+	}
 	return data, nil
 }
 

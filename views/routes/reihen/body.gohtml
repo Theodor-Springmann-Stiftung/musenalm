@@ -42,11 +42,11 @@
 
 
 <!-- INFO: 1. Container -->
-<div x-data="{ search : '{{ $model.search }}' }" :class="search ? 'searchfilter' : ''">
+<div x-data="{ search : '{{ $model.search }}' }" :class="search ? 'searchfilter' : ''" @reihen-nav.window="search = ''">
 	<!-- INFO: 2. Header -->
 	<div id="pageheading" class="headingcontainer">
 		<h1 class="heading">Bände nach Reihentiteln</h1>
-		{{ template "notifier" $model }}
+		{{ template "_notifier" $model }}
 
 		{{ if not (or .search .hidden) }}
 			<div class="mt-2">
@@ -69,18 +69,7 @@
 		{{ end }}
 
 
-		<div
-			id="reihenresults"
-			hx-get="/reihen/results/{{- if $model.request.query -}}?{{- $model.request.query -}}{{- end -}}"
-			hx-trigger="load"
-			hx-target="this"
-			hx-swap="outerHTML"
-			hx-history="false"
-			hx-indicator="body">
-			<div id="searchcontent" class="font-serif">
-				<div class="flex justify-center text-sm text-stone-600">Reihen laden…</div>
-			</div>
-		</div>
+		{{ template "_results" $model }}
 
 		<!-- INFO: Ende 2. Breite Anzeige -->
 	</div>

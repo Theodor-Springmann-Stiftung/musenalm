@@ -66,44 +66,52 @@
 		const toggleRoot = document.querySelector('[data-role="personen-admin-column-toggle"]');
 		if (!toggleRoot) return;
 		const storageKey = "personen-admin-columns-v1";
-		let saved = null;
-		try {
-			saved = JSON.parse(localStorage.getItem(storageKey) || "null");
-		} catch {
-			saved = null;
-		}
 		const checkboxes = toggleRoot.querySelectorAll('input[type="checkbox"][data-col]');
-		const applyColumnVisibility = () => {
+		const applyColumnVisibility = (scope = document) => {
 			checkboxes.forEach((checkbox) => {
 				const col = checkbox.getAttribute("data-col");
 				const visible = checkbox.checked;
-				document.querySelectorAll(`.col-${col}`).forEach((el) => {
+				scope.querySelectorAll(`.col-${col}`).forEach((el) => {
 					el.classList.toggle("hidden", !visible);
 				});
 			});
 		};
 		window.applyPersonenAdminColumnVisibility = applyColumnVisibility;
 
-		checkboxes.forEach((checkbox) => {
-			const col = checkbox.getAttribute("data-col");
-			if (saved && typeof saved[col] === "boolean") {
-				checkbox.checked = saved[col];
+		if (!toggleRoot.dataset.personenAdminColumnsBound) {
+			toggleRoot.dataset.personenAdminColumnsBound = "true";
+			let saved = null;
+			try {
+				saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+			} catch {
+				saved = null;
 			}
-			checkbox.addEventListener("change", () => {
-				const nextState = {};
-				checkboxes.forEach((cb) => {
-					const key = cb.getAttribute("data-col");
-					nextState[key] = cb.checked;
+			checkboxes.forEach((checkbox) => {
+				const col = checkbox.getAttribute("data-col");
+				if (saved && typeof saved[col] === "boolean") {
+					checkbox.checked = saved[col];
+				}
+				checkbox.addEventListener("change", () => {
+					const nextState = {};
+					checkboxes.forEach((cb) => {
+						const key = cb.getAttribute("data-col");
+						nextState[key] = cb.checked;
+					});
+					localStorage.setItem(storageKey, JSON.stringify(nextState));
+					applyColumnVisibility(document);
 				});
-				localStorage.setItem(storageKey, JSON.stringify(nextState));
-				applyColumnVisibility();
 			});
-		});
-		applyColumnVisibility();
-		if (!document.body.dataset.personenAdminColumnsBound) {
-			document.body.dataset.personenAdminColumnsBound = "true";
-			document.body.addEventListener("htmx:afterSwap", () => {
-				window.applyPersonenAdminColumnVisibility?.();
+		}
+
+		const resultsRoot = document.getElementById("personen-admin-results");
+		applyColumnVisibility(resultsRoot || document);
+
+		if (!document.body.dataset.personenAdminColumnsSwapBound) {
+			document.body.dataset.personenAdminColumnsSwapBound = "true";
+			document.body.addEventListener("htmx:afterSwap", (event) => {
+				const target = event.detail?.target;
+				if (!target || target.id !== "personen-admin-table-body") return;
+				window.applyPersonenAdminColumnVisibility?.(target);
 			});
 		}
 	})();

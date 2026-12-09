@@ -9,7 +9,6 @@ import (
 
 	musapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
-	"github.com/Theodor-Springmann-Stiftung/musenalm/middleware"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/pagemodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -50,6 +49,7 @@ type ReihenAdminResult struct {
 	SeriesEntries          map[string][]*dbmodels.REntriesSeries
 	PreferredSeriesEntries map[string][]*dbmodels.Entry // Key: series ID
 	BandLinks              map[string][]*ReihenBandLink
+	BandCounts             map[string]int
 	Users                  map[string]*dbmodels.User
 }
 
@@ -78,7 +78,6 @@ func (p *ReihenAdminPage) Setup(router *router.Router[*core.RequestEvent], ia pa
 		return fmt.Errorf("unexpected app type %T", ia)
 	}
 	rg := router.Group(URL_REIHEN_ADMIN)
-	rg.BindFunc(middleware.Authenticated(app))
 	rg.GET("", p.handlePage(engine, app, musenalmApp))
 	rg.GET("results/", p.handleResults(engine, app, musenalmApp))
 	rg.GET("more/", p.handleMore(engine, app, musenalmApp))
@@ -97,7 +96,7 @@ func (p *ReihenAdminPage) handlePage(engine *templating.Engine, app core.App, mu
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, musenalmApp, e, req, true)
+		data, err := p.buildResultData(app, musenalmApp, e, req, true, true)
 		if err != nil {
 			return engine.Response404(e, err, data)
 		}
@@ -113,7 +112,7 @@ func (p *ReihenAdminPage) handleResults(engine *templating.Engine, app core.App,
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, musenalmApp, e, req, true)
+		data, err := p.buildResultData(app, musenalmApp, e, req, true, false)
 		if err != nil {
 			return engine.Response404(e, err, data)
 		}
@@ -129,7 +128,7 @@ func (p *ReihenAdminPage) handleMore(engine *templating.Engine, app core.App, mu
 			return e.Redirect(303, URL_LOGIN+"?redirectTo="+redirectTo)
 		}
 
-		data, err := p.buildResultData(app, musenalmApp, e, req, false)
+		data, err := p.buildResultData(app, musenalmApp, e, req, false, false)
 		if err != nil {
 			return engine.Response404(e, err, data)
 		}
@@ -246,7 +245,7 @@ func (p *ReihenAdminPage) handleDetails(engine *templating.Engine, app core.App)
 	}
 }
 
-func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App, e *core.RequestEvent, req *templating.Request, showAggregated bool) (data map[string]any, err error) {
+func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App, e *core.RequestEvent, req *templating.Request, showAggregated bool, includePageMeta bool) (data map[string]any, err error) {
 	data = map[string]any{}
 	timer := newAdminRequestTimer(app, e, "reihen", showAggregated)
 	defer func() {
@@ -270,26 +269,16 @@ func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App,
 	sortField := strings.ToLower(strings.TrimSpace(e.Request.URL.Query().Get("sort")))
 	sortOrder := strings.ToLower(strings.TrimSpace(e.Request.URL.Query().Get("order")))
 
-	validSorts := map[string]bool{
-		"title":   true,
-		"nr":      true,
-		"updated": true,
-	}
-	if !validSorts[sortField] {
+	if sortField != "title" && sortField != "nr" && sortField != "updated" {
 		sortField = "title"
 	}
 	if sortOrder != "asc" && sortOrder != "desc" {
 		sortOrder = "asc"
 	}
 
-	letters := adminAlphabet
-	validLetters := make(map[string]struct{}, len(letters))
-	for _, ch := range letters {
-		validLetters[ch] = struct{}{}
-	}
 	if letter != "" {
 		letter = normalizeAdminLetter(letter)
-		if _, ok := validLetters[letter]; !ok {
+		if !validAdminLetters[letter] {
 			letter = ""
 		}
 	}
@@ -340,16 +329,10 @@ func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App,
 
 	filteredIDs := applyAllowedIDs(allowedIDs...)
 	if filteredIDs != nil && len(filteredIDs) == 0 {
-		filterData, err := buildAdminReihenFilterData(app, musenalmApp)
-		if err != nil {
-			return data, err
-		}
 		data["result"] = &ReihenAdminResult{
-			Series:        []*dbmodels.Series{},
-			Entries:       map[string]*dbmodels.Entry{},
-			SeriesEntries: map[string][]*dbmodels.REntriesSeries{},
-			BandLinks:     map[string][]*ReihenBandLink{},
-			Users:         map[string]*dbmodels.User{},
+			Series:     []*dbmodels.Series{},
+			BandCounts: map[string]int{},
+			Users:      map[string]*dbmodels.User{},
 		}
 		data["offset"] = offset
 		data["total_count"] = 0
@@ -365,23 +348,24 @@ func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App,
 		data["entry"] = entry
 		data["sort_field"] = sortField
 		data["sort_order"] = sortOrder
-		data["letters"] = letters
 		data["csrf_token"] = req.Session().Token
-		data["filter_statuses"] = filterData.Statuses
-		data["filter_status_labels"] = filterData.StatusLabels
-		data["filter_agents"] = filterData.Agents
-		data["filter_agent_labels"] = filterData.AgentLabels
-		data["filter_places"] = filterData.Places
-		data["filter_place_labels"] = filterData.PlaceLabels
-		data["filter_years"] = filterData.Years
-		data["filter_year_labels"] = filterData.YearLabels
-		data["selected_filter_labels"] = buildAdminReihenSelectedFilterLabels(filterData, status, person, place, yearStr)
+		if includePageMeta {
+			data["letters"] = adminAlphabet
+			data["filter_statuses"] = buildNonEntryStatusFilters()
+			data["filter_status_labels"] = buildNonEntryStatusLabelMap()
+			data["selected_filter_labels"] = buildAdminReihenSelectedFilterLabelsDirect(musenalmApp, status, person, place, yearStr)
+		}
 		timer.Mark("filter_data")
 		return data, nil
 	}
 
+	var filteredIDList []any
+	if filteredIDs != nil {
+		filteredIDList = anySliceFromStringSet(filteredIDs)
+	}
+
 	var totalCount64 int64
-	if err := buildAdminReihenSeriesQuery(app, letter, status, filteredIDs).
+	if err := buildAdminReihenSeriesQuery(app, letter, status, filteredIDList).
 		Select("COUNT(*)").
 		Row(&totalCount64); err != nil {
 		return data, err
@@ -392,7 +376,7 @@ func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App,
 	queryOffset, limit, currentCount, nextOffset, hasMore := paginatedQueryWindow(offset, totalCount, REIHEN_ADMIN_PAGE_SIZE, showAggregated)
 	pageSeries := []*dbmodels.Series{}
 	if limit > 0 {
-		if err := buildAdminReihenSeriesQuery(app, letter, status, filteredIDs).
+		if err := buildAdminReihenSeriesQuery(app, letter, status, filteredIDList).
 			OrderBy(adminReihenOrderBy(sortField, sortOrder)...).
 			Limit(int64(limit)).
 			Offset(int64(queryOffset)).
@@ -402,16 +386,11 @@ func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App,
 	}
 	timer.Mark("page_query")
 
-	result, err := loadAdminReihenPageResult(app, pageSeries)
+	result, err := loadAdminReihenPageResult(app, musenalmApp, pageSeries)
 	if err != nil {
 		return data, err
 	}
 	timer.Mark("page_result")
-	filterData, err := buildAdminReihenFilterData(app, musenalmApp)
-	if err != nil {
-		return data, err
-	}
-	timer.Mark("filter_data")
 
 	data["result"] = result
 	data["offset"] = offset
@@ -428,20 +407,51 @@ func (p *ReihenAdminPage) buildResultData(app core.App, musenalmApp *musapp.App,
 	data["entry"] = entry
 	data["sort_field"] = sortField
 	data["sort_order"] = sortOrder
-	data["letters"] = letters
 	data["csrf_token"] = req.Session().Token
-	data["filter_statuses"] = filterData.Statuses
-	data["filter_status_labels"] = filterData.StatusLabels
-	data["filter_agents"] = filterData.Agents
-	data["filter_agent_labels"] = filterData.AgentLabels
-	data["filter_places"] = filterData.Places
-	data["filter_place_labels"] = filterData.PlaceLabels
-	data["filter_years"] = filterData.Years
-	data["filter_year_labels"] = filterData.YearLabels
-	data["selected_filter_labels"] = buildAdminReihenSelectedFilterLabels(filterData, status, person, place, yearStr)
+	if includePageMeta {
+		data["letters"] = adminAlphabet
+		data["filter_statuses"] = buildNonEntryStatusFilters()
+		data["filter_status_labels"] = buildNonEntryStatusLabelMap()
+		data["selected_filter_labels"] = buildAdminReihenSelectedFilterLabelsDirect(musenalmApp, status, person, place, yearStr)
+	}
 	timer.Mark("result")
 
 	return data, nil
+}
+
+func buildAdminReihenSelectedFilterLabelsDirect(musenalmApp *musapp.App, status, person, place, year string) map[string]string {
+	statusLabels := buildNonEntryStatusLabelMap()
+	labels := map[string]string{
+		"status": statusLabels[status],
+		"person": "",
+		"place":  "",
+		"year":   "",
+	}
+	if status != "" && labels["status"] == "" {
+		labels["status"] = status
+	}
+	if person != "" && musenalmApp != nil {
+		if d := musenalmApp.GetAgentDisplay(person); d != nil && strings.TrimSpace(d.Name) != "" {
+			labels["person"] = d.Name
+		} else {
+			labels["person"] = person
+		}
+	}
+	if place != "" && musenalmApp != nil {
+		if d := musenalmApp.GetPlaceDisplay(place); d != nil && strings.TrimSpace(d.Name) != "" {
+			labels["place"] = d.Name
+		} else {
+			labels["place"] = place
+		}
+	}
+	if year != "" {
+		if year == "0" {
+			labels["year"] = "ohne Jahr"
+		} else {
+			labels["year"] = year
+		}
+	}
+	return labels
 }
 
 type adminReihenFilterData struct {
@@ -545,41 +555,47 @@ func buildAdminReihenFilterData(app core.App, musenalmApp *musapp.App) (*adminRe
 }
 
 func buildAdminReihenLazyFilterData(app core.App, musenalmApp *musapp.App, kind string) (*adminReihenLazyFilterData, error) {
-	filterData, err := buildAdminReihenFilterData(app, musenalmApp)
-	if err != nil {
-		return nil, err
-	}
-
 	switch kind {
 	case "person":
+		entryAgentIDs, err := musenalmApp.GetEntryAgentOrderIDs()
+		if err != nil {
+			return nil, err
+		}
+		agentOptions, _, err := buildBaendeAgentOptions(app, musenalmApp, entryAgentIDs)
+		if err != nil {
+			return nil, err
+		}
 		return &adminReihenLazyFilterData{
 			Kind:        kind,
 			Title:       "Person",
 			Placeholder: "Personen filtern...",
 			SpinnerID:   "reihen-person-spinner",
-			Options:     filterData.Agents,
+			Options:     toAdminReihenFilterOptions(agentOptions),
 		}, nil
 	case "place":
-		options := make([]adminReihenLazyFilterOption, 0, len(filterData.Places))
-		for _, place := range filterData.Places {
-			if place == nil {
-				continue
-			}
-			options = append(options, adminReihenLazyFilterOption{
-				Value: place.Id,
-				Label: place.Name(),
-			})
+		placeIDs, err := musenalmApp.GetPlaceOrderIDs()
+		if err != nil {
+			return nil, err
 		}
+		placeOptions, _ := buildBaendePlaceOptions(musenalmApp, placeIDs)
 		return &adminReihenLazyFilterData{
 			Kind:        kind,
 			Title:       "Ort",
 			Placeholder: "Orte filtern...",
 			SpinnerID:   "reihen-place-spinner",
-			Options:     options,
+			Options:     toAdminReihenFilterOptions(placeOptions),
 		}, nil
 	case "year":
-		options := make([]adminReihenLazyFilterOption, 0, len(filterData.Years))
-		for _, year := range filterData.Years {
+		cache, err := musenalmApp.EnsureBaendeCache()
+		if err != nil {
+			return nil, err
+		}
+		years := cache.Years
+		if len(years) == 0 && len(cache.Entries) > 0 {
+			years = buildYearFilters(cache.Entries)
+		}
+		options := make([]adminReihenLazyFilterOption, 0, len(years))
+		for _, year := range years {
 			label := strconv.Itoa(year)
 			if year == 0 {
 				label = "ohne Jahr"
@@ -601,7 +617,7 @@ func buildAdminReihenLazyFilterData(app core.App, musenalmApp *musapp.App, kind 
 	}
 }
 
-func buildAdminReihenSeriesQuery(app core.App, letter, status string, filteredIDs map[string]struct{}) *dbx.SelectQuery {
+func buildAdminReihenSeriesQuery(app core.App, letter, status string, filteredIDList []any) *dbx.SelectQuery {
 	query := app.RecordQuery(dbmodels.SERIES_TABLE)
 	if letter != "" {
 		query = query.AndWhere(adminInitialFilterExp(dbmodels.SERIES_TITLE_FIELD, letter))
@@ -609,8 +625,8 @@ func buildAdminReihenSeriesQuery(app core.App, letter, status string, filteredID
 	if status != "" {
 		query = query.AndWhere(dbx.HashExp{dbmodels.EDITSTATE_FIELD: status})
 	}
-	if filteredIDs != nil {
-		query = query.AndWhere(dbx.HashExp{dbmodels.ID_FIELD: anySliceFromStringSet(filteredIDs)})
+	if filteredIDList != nil {
+		query = query.AndWhere(dbx.In(dbmodels.ID_FIELD, filteredIDList...))
 	}
 	return query
 }
@@ -626,80 +642,46 @@ func adminReihenOrderBy(sortField, sortOrder string) []string {
 	case "nr":
 		return []string{
 			dbmodels.MUSENALMID_FIELD + " " + order,
-			dbmodels.SERIES_TITLE_FIELD + " " + order,
+			"[[" + dbmodels.SERIES_TITLE_FIELD + "]] COLLATE NOCASE " + order,
 			dbmodels.ID_FIELD + " " + order,
 		}
 	case "updated":
 		return []string{
 			dbmodels.UPDATED_FIELD + " " + order,
-			dbmodels.SERIES_TITLE_FIELD + " " + order,
+			"[[" + dbmodels.SERIES_TITLE_FIELD + "]] COLLATE NOCASE " + order,
 			dbmodels.ID_FIELD + " " + order,
 		}
 	default:
 		return []string{
-			dbmodels.SERIES_TITLE_FIELD + " " + order,
+			"[[" + dbmodels.SERIES_TITLE_FIELD + "]] COLLATE NOCASE " + order,
 			dbmodels.ID_FIELD + " " + order,
 		}
 	}
 }
 
-func loadAdminReihenPageResult(app core.App, pageSeries []*dbmodels.Series) (*ReihenAdminResult, error) {
+func loadAdminReihenPageResult(app core.App, musenalmApp *musapp.App, pageSeries []*dbmodels.Series) (*ReihenAdminResult, error) {
 	result := &ReihenAdminResult{
-		Series:                 pageSeries,
-		Entries:                map[string]*dbmodels.Entry{},
-		SeriesEntries:          map[string][]*dbmodels.REntriesSeries{},
-		PreferredSeriesEntries: map[string][]*dbmodels.Entry{},
-		BandLinks:              map[string][]*ReihenBandLink{},
-		Users:                  map[string]*dbmodels.User{},
+		Series:     pageSeries,
+		BandCounts: make(map[string]int, len(pageSeries)),
+		Users:      map[string]*dbmodels.User{},
 	}
 
 	if len(pageSeries) == 0 {
 		return result, nil
 	}
 
-	relations, err := dbmodels.REntriesSeries_Seriess(app, dbmodels.Ids(pageSeries))
-	if err != nil {
+	seriesIDs := dbmodels.Ids(pageSeries)
+	if counts, err := countDeduplicatedSeriesEntries(app, seriesIDs); err != nil {
 		return nil, err
+	} else {
+		result.BandCounts = counts
 	}
 
-	entryIDs := map[string]struct{}{}
-	for _, rel := range relations {
-		if rel == nil {
-			continue
+	if musenalmApp != nil {
+		if cache, err := musenalmApp.EnsureBaendeCache(); err == nil && cache != nil && cache.Users != nil {
+			result.Users = cache.Users
+			return result, nil
 		}
-		result.SeriesEntries[rel.Series()] = append(result.SeriesEntries[rel.Series()], rel)
-		if entryID := rel.Entry(); entryID != "" {
-			entryIDs[entryID] = struct{}{}
-		}
-	}
-
-	preferredEntries, err := loadPreferredEntriesBySeries(app, dbmodels.Ids(pageSeries))
-	if err != nil {
-		return nil, err
-	}
-	result.PreferredSeriesEntries = preferredEntries
-	for _, entries := range preferredEntries {
-		for _, entry := range entries {
-			if entry != nil {
-				entryIDs[entry.Id] = struct{}{}
-			}
-		}
-	}
-
-	if len(entryIDs) > 0 {
-		entries, err := dbmodels.Entries_IDs(app, anySliceFromStringSet(entryIDs))
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if entry != nil {
-				result.Entries[entry.Id] = entry
-			}
-		}
-	}
-
-	for seriesID, rels := range result.SeriesEntries {
-		result.SeriesEntries[seriesID] = sortSeriesRelationsForAdmin(rels, result.Entries)
 	}
 
 	userIDs := map[string]struct{}{}
@@ -720,20 +702,80 @@ func loadAdminReihenPageResult(app core.App, pageSeries []*dbmodels.Series) (*Re
 		}
 	}
 
-	result.BandLinks = buildReihenBandLinksMap(pageSeries, result.Entries, result.SeriesEntries, result.PreferredSeriesEntries)
 	return result, nil
 }
 
+func countDeduplicatedSeriesEntries(app core.App, seriesIDs []any) (map[string]int, error) {
+	counts := make(map[string]int, len(seriesIDs))
+	if len(seriesIDs) == 0 {
+		return counts, nil
+	}
+
+	seen := make(map[string]map[string]struct{}, len(seriesIDs))
+	addPair := func(seriesID, entryID string) {
+		if seriesID == "" || entryID == "" {
+			return
+		}
+		set := seen[seriesID]
+		if set == nil {
+			set = map[string]struct{}{}
+			seen[seriesID] = set
+		}
+		set[entryID] = struct{}{}
+	}
+
+	prefRows := []struct {
+		Series string `db:"series"`
+		ID     string `db:"id"`
+	}{}
+	if err := app.DB().
+		Select(dbmodels.SERIES_TABLE, dbmodels.ID_FIELD).
+		From(dbmodels.ENTRIES_TABLE).
+		Where(dbx.In(dbmodels.SERIES_TABLE, seriesIDs...)).
+		All(&prefRows); err != nil {
+		return nil, err
+	}
+	for _, row := range prefRows {
+		addPair(row.Series, row.ID)
+	}
+
+	relRows := []struct {
+		Series string `db:"series"`
+		Entry  string `db:"entries"`
+	}{}
+	if err := app.DB().
+		Select(dbmodels.SERIES_TABLE, dbmodels.ENTRIES_TABLE).
+		From(dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.SERIES_TABLE)).
+		Where(dbx.In(dbmodels.SERIES_TABLE, seriesIDs...)).
+		All(&relRows); err != nil {
+		return nil, err
+	}
+	for _, row := range relRows {
+		addPair(row.Series, row.Entry)
+	}
+
+	for sid, set := range seen {
+		counts[sid] = len(set)
+	}
+	return counts, nil
+}
+
 func seriesIDsForAgent(app core.App, agentID string) (map[string]struct{}, error) {
-	rels, err := dbmodels.REntriesAgents_Agent(app, agentID)
-	if err != nil {
+	rows := []struct {
+		Entry string `db:"entries"`
+	}{}
+	if err := app.DB().
+		Select(dbmodels.ENTRIES_TABLE).
+		From(dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.AGENTS_TABLE)).
+		Where(dbx.HashExp{dbmodels.AGENTS_TABLE: agentID}).
+		All(&rows); err != nil {
 		return nil, err
 	}
 
-	entryIDs := map[string]struct{}{}
-	for _, rel := range rels {
-		if rel != nil && rel.Entry() != "" {
-			entryIDs[rel.Entry()] = struct{}{}
+	entryIDs := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if row.Entry != "" {
+			entryIDs[row.Entry] = struct{}{}
 		}
 	}
 	return seriesIDsForEntrySet(app, entryIDs)
@@ -741,10 +783,12 @@ func seriesIDsForAgent(app core.App, agentID string) (map[string]struct{}, error
 
 func seriesIDsForPlace(app core.App, placeID string) (map[string]struct{}, error) {
 	entryRows := []struct {
-		ID string `db:"id"`
+		ID     string `db:"id"`
+		Series string `db:"series"`
 	}{}
-	if err := app.RecordQuery(dbmodels.ENTRIES_TABLE).
-		Select(dbmodels.ID_FIELD).
+	if err := app.DB().
+		Select(dbmodels.ID_FIELD, dbmodels.SERIES_TABLE).
+		From(dbmodels.ENTRIES_TABLE).
 		Where(dbx.NewExp(
 			"json_valid("+dbmodels.PLACES_TABLE+") = 1 AND EXISTS (SELECT 1 FROM json_each("+dbmodels.PLACES_TABLE+") WHERE value = {:id})",
 			dbx.Params{"id": placeID},
@@ -753,33 +797,74 @@ func seriesIDsForPlace(app core.App, placeID string) (map[string]struct{}, error
 		return nil, err
 	}
 
-	entryIDs := make(map[string]struct{}, len(entryRows))
-	for _, row := range entryRows {
-		if row.ID != "" {
-			entryIDs[row.ID] = struct{}{}
-		}
-	}
-	return seriesIDsForEntrySet(app, entryIDs)
+	return seriesIDsFromEntryRows(app, entryRows)
 }
 
 func seriesIDsForYear(app core.App, year int) (map[string]struct{}, error) {
 	entryRows := []struct {
-		ID string `db:"id"`
+		ID     string `db:"id"`
+		Series string `db:"series"`
 	}{}
-	if err := app.RecordQuery(dbmodels.ENTRIES_TABLE).
-		Select(dbmodels.ID_FIELD).
+	if err := app.DB().
+		Select(dbmodels.ID_FIELD, dbmodels.SERIES_TABLE).
+		From(dbmodels.ENTRIES_TABLE).
 		Where(dbx.HashExp{dbmodels.YEAR_FIELD: year}).
 		All(&entryRows); err != nil {
 		return nil, err
 	}
 
-	entryIDs := make(map[string]struct{}, len(entryRows))
+	return seriesIDsFromEntryRows(app, entryRows)
+}
+
+func seriesIDsFromEntryRows(app core.App, entryRows []struct {
+	ID     string `db:"id"`
+	Series string `db:"series"`
+}) (map[string]struct{}, error) {
+	if len(entryRows) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	seriesIDs := map[string]struct{}{}
+	entryIDList := make([]any, 0, len(entryRows))
 	for _, row := range entryRows {
 		if row.ID != "" {
-			entryIDs[row.ID] = struct{}{}
+			entryIDList = append(entryIDList, row.ID)
+		}
+		if row.Series != "" {
+			seriesIDs[row.Series] = struct{}{}
 		}
 	}
-	return seriesIDsForEntrySet(app, entryIDs)
+	if err := appendSecondarySeriesIDsForEntries(app, entryIDList, seriesIDs); err != nil {
+		return nil, err
+	}
+	return seriesIDs, nil
+}
+
+func appendSecondarySeriesIDsForEntries(app core.App, entryIDList []any, out map[string]struct{}) error {
+	if len(entryIDList) == 0 {
+		return nil
+	}
+	relTable := dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.SERIES_TABLE)
+	const chunkSize = 500
+	for start := 0; start < len(entryIDList); start += chunkSize {
+		end := min(start+chunkSize, len(entryIDList))
+		rows := []struct {
+			Series string `db:"series"`
+		}{}
+		if err := app.DB().
+			Select(dbmodels.SERIES_TABLE).
+			Distinct(true).
+			From(relTable).
+			Where(dbx.In(dbmodels.ENTRIES_TABLE, entryIDList[start:end]...)).
+			All(&rows); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Series != "" {
+				out[row.Series] = struct{}{}
+			}
+		}
+	}
+	return nil
 }
 
 func seriesIDsForEntrySet(app core.App, entryIDs map[string]struct{}) (map[string]struct{}, error) {
@@ -787,26 +872,29 @@ func seriesIDsForEntrySet(app core.App, entryIDs map[string]struct{}) (map[strin
 		return map[string]struct{}{}, nil
 	}
 
-	rels, err := dbmodels.REntriesSeries_Entries(app, anySliceFromStringSet(entryIDs))
-	if err != nil {
-		return nil, err
-	}
-
+	entryIDList := anySliceFromStringSet(entryIDs)
 	seriesIDs := map[string]struct{}{}
-	for _, rel := range rels {
-		if rel != nil && rel.Series() != "" {
-			seriesIDs[rel.Series()] = struct{}{}
-		}
-	}
-
-	entries, err := dbmodels.Entries_IDs(app, anySliceFromStringSet(entryIDs))
-	if err != nil {
+	if err := appendSecondarySeriesIDsForEntries(app, entryIDList, seriesIDs); err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
-		if entry != nil {
-			if sid := entry.Series(); sid != "" {
-				seriesIDs[sid] = struct{}{}
+
+	const chunkSize = 500
+	for start := 0; start < len(entryIDList); start += chunkSize {
+		end := min(start+chunkSize, len(entryIDList))
+		rows := []struct {
+			Series string `db:"series"`
+		}{}
+		if err := app.DB().
+			Select(dbmodels.SERIES_TABLE).
+			Distinct(true).
+			From(dbmodels.ENTRIES_TABLE).
+			Where(dbx.In(dbmodels.ID_FIELD, entryIDList[start:end]...)).
+			All(&rows); err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Series != "" {
+				seriesIDs[row.Series] = struct{}{}
 			}
 		}
 	}
@@ -815,42 +903,57 @@ func seriesIDsForEntrySet(app core.App, entryIDs map[string]struct{}) (map[strin
 }
 
 func searchAdminSeriesIDs(app core.App, search string) (map[string]struct{}, error) {
-	series, altSeries, err := dbmodels.BasicSearchSeries(app, search)
-	if err != nil {
+	trimmed := strings.TrimSpace(search)
+	result := map[string]struct{}{}
+	if trimmed == "" {
+		return result, nil
+	}
+
+	// Lightweight title LIKE match (ID only, no struct hydration)
+	titleRows := []struct {
+		ID string `db:"id"`
+	}{}
+	if err := app.DB().
+		Select(dbmodels.ID_FIELD).
+		From(dbmodels.SERIES_TABLE).
+		Where(dbx.Like(dbmodels.SERIES_TITLE_FIELD, trimmed).Match(true, true)).
+		All(&titleRows); err != nil {
 		return nil, err
 	}
-
-	result := map[string]struct{}{}
-	for _, series := range series {
-		if series != nil {
-			result[series.Id] = struct{}{}
-		}
-	}
-	for _, series := range altSeries {
-		if series != nil {
-			result[series.Id] = struct{}{}
+	for _, row := range titleRows {
+		if row.ID != "" {
+			result[row.ID] = struct{}{}
 		}
 	}
 
-	if _, err := strconv.Atoi(strings.TrimSpace(search)); err == nil {
+	// FTS5 IDs directly (no Series_IDs struct hydration)
+	terms := dbmodels.NormalizeQuery(trimmed)
+	req := dbmodels.IntoQueryRequests(dbmodels.SERIES_FTS5_FIELDS, terms)
+	if len(req) > 0 {
+		if ftsIDs, err := dbmodels.FTS5Search(app, dbmodels.SERIES_TABLE, req...); err == nil {
+			for _, id := range ftsIDs {
+				if id.ID != "" {
+					result[id.ID] = struct{}{}
+				}
+			}
+		}
+	}
+
+	if _, err := strconv.Atoi(trimmed); err == nil {
 		entryRows := []struct {
-			ID string `db:"id"`
+			ID     string `db:"id"`
+			Series string `db:"series"`
 		}{}
-		err := app.RecordQuery(dbmodels.ENTRIES_TABLE).
-			Select(dbmodels.ID_FIELD).
-			Where(dbx.HashExp{dbmodels.MUSENALMID_FIELD: search}).
+		err := app.DB().
+			Select(dbmodels.ID_FIELD, dbmodels.SERIES_TABLE).
+			From(dbmodels.ENTRIES_TABLE).
+			Where(dbx.HashExp{dbmodels.MUSENALMID_FIELD: trimmed}).
 			All(&entryRows)
 		if err != nil {
 			return nil, err
 		}
 		if len(entryRows) > 0 {
-			entryIDs := make(map[string]struct{}, len(entryRows))
-			for _, row := range entryRows {
-				if row.ID != "" {
-					entryIDs[row.ID] = struct{}{}
-				}
-			}
-			idSeries, err := seriesIDsForEntrySet(app, entryIDs)
+			idSeries, err := seriesIDsFromEntryRows(app, entryRows)
 			if err != nil {
 				return nil, err
 			}
@@ -1036,26 +1139,40 @@ func (p *ReihenAdminPage) buildSingleSeriesRowData(app core.App, id string, req 
 		return nil, err
 	}
 
-	entries, relations, err := Entries_Series_IDs(app, []any{series.Id})
-	if err != nil {
-		return nil, err
-	}
-
 	preferredEntries, err := dbmodels.Entries_Series(app, series.Id)
 	if err != nil {
 		return nil, err
 	}
 
-	entriesMap := make(map[string]*dbmodels.Entry, len(entries)+len(preferredEntries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		entriesMap[entry.Id] = entry
+	relations, err := dbmodels.REntriesSeries_Seriess(app, []any{series.Id})
+	if err != nil {
+		return nil, err
 	}
+
+	entriesMap := make(map[string]*dbmodels.Entry, len(preferredEntries)+len(relations))
 	for _, entry := range preferredEntries {
 		if entry != nil {
 			entriesMap[entry.Id] = entry
+		}
+	}
+	missingRelEntryIDs := make([]any, 0)
+	for _, rel := range relations {
+		if rel == nil || rel.Entry() == "" {
+			continue
+		}
+		if _, ok := entriesMap[rel.Entry()]; !ok {
+			missingRelEntryIDs = append(missingRelEntryIDs, rel.Entry())
+		}
+	}
+	if len(missingRelEntryIDs) > 0 {
+		relEntries, err := dbmodels.Entries_IDs(app, missingRelEntryIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range relEntries {
+			if entry != nil {
+				entriesMap[entry.Id] = entry
+			}
 		}
 	}
 
@@ -1069,10 +1186,12 @@ func (p *ReihenAdminPage) buildSingleSeriesRowData(app core.App, id string, req 
 		}
 	}
 
+	bandLinks := buildReihenBandLinks(series, entriesMap, relations, preferredEntries)
 	data := map[string]any{
 		"series":       series,
 		"editor_user":  editorUser,
-		"band_links":   buildReihenBandLinks(series, entriesMap, relations, preferredEntries),
+		"band_links":   bandLinks,
+		"band_count":   len(bandLinks),
 		"can_edit":     req.IsAdmin() || req.IsEditor(),
 		"expanded":     false,
 		"details_open": false,

@@ -25,14 +25,6 @@ export class PopupImage extends HTMLElement {
 				this.showOverlay();
 			});
 		}
-
-		let enclosing = this.closest("image-reel, .image-reel");
-		if (!enclosing) {
-			enclosing = document;
-		}
-
-		this._others = Array.from(enclosing.querySelectorAll("popup-image:not(.hidden)"));
-		this._thisindex = this._others.indexOf(this);
 	}
 
 	disconnectedCallback() {
@@ -75,6 +67,13 @@ export class PopupImage extends HTMLElement {
 	}
 
 	showOverlay() {
+		let enclosing = this.closest("image-reel, .image-reel");
+		if (!enclosing) {
+			enclosing = document;
+		}
+		this._others = Array.from(enclosing.querySelectorAll("popup-image:not(.hidden)"));
+		this._thisindex = this._others.indexOf(this);
+
 		this.overlay = document.createElement("div");
 		this.overlay.classList.add(
 			"fixed",

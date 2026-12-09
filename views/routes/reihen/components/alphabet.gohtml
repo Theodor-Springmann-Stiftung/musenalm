@@ -2,26 +2,7 @@
 
 {{ if and $model.common $model.common.Letters }}
 	<div class="flex flex-row border-b px-3 border-zinc-300 items-end min-h-14">
-		<div id="alphabet" class="alphabet flex flex-row items-end text-xl">
-			{{ range $id, $r := $model.common.Letters }}
-				<a
-					class="odd:bg-stone-100 even:bg-zinc-100 mr-1 border-zinc-300 border-x border-t [&>a[aria-current='page']]:font-bold
-				px-2 no-underline transition-all duration-75
-				{{ if not $model.letter -}}inactive{{- end -}}"
-					:class="search ? 'inactive' : 'active'"
-					href="?letter={{ $r }}"
-					{{ if eq $model.letter $r }}aria-current="page"{{ end }}
-					hx-indicator="body"
-					hx-select="main"
-					hx-target="main"
-					hx-swap="outerHTML show:none"
-					>{{ $r }}</a
-				>
-			{{ end }}
-
-
-			<i class="ml-2 pb-1 ri-hourglass-2-fill request-indicator spinning"></i>
-		</div>
+		{{ template "_alphabet_links" $model }}
 
 		<div class="flex-grow"></div>
 
@@ -41,18 +22,7 @@
 					x-target="searchcontent"
 					role="search"
 					aria-label="Reihentitelsuche">
-					{{- if $model.letter -}}
-						<input type="hidden" name="letter" value="{{- $model.letter -}}" :disabled="search" />
-					{{- end -}}
-					{{- if and $model.result $model.result.Agent -}}
-						<input type="hidden" name="agent" value="{{- $model.result.Agent.Id -}}" :disabled="search" />
-					{{- end -}}
-					{{- if and $model.result $model.result.Place -}}
-						<input type="hidden" name="place" value="{{- $model.result.Place.Id -}}" :disabled="search" />
-					{{- end -}}
-					{{- if $model.year -}}
-						<input type="hidden" name="year" value="{{- $model.year -}}" :disabled="search" />
-					{{- end -}}
+					{{ template "_search_context" $model }}
 					<input
 						class="px-1.5 font-serif placeholder:italic w-full"
 						type="search"

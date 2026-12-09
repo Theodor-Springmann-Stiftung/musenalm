@@ -15,17 +15,21 @@ func PublicSeriesIDSet(app core.App, ids []any) (map[string]struct{}, error) {
 	if len(ids) == 0 {
 		return map[string]struct{}{}, nil
 	}
-	series := []*Series{}
-	err := app.RecordQuery(SERIES_TABLE).
-		Where(dbx.HashExp{ID_FIELD: ids}).
+	rows := []struct {
+		ID string `db:"id"`
+	}{}
+	err := app.DB().
+		Select(ID_FIELD).
+		From(SERIES_TABLE).
+		Where(dbx.In(ID_FIELD, ids...)).
 		AndWhere(dbx.Not(dbx.HashExp{EDITSTATE_FIELD: "ToDo"})).
-		All(&series)
+		All(&rows)
 	if err != nil {
 		return nil, err
 	}
-	set := make(map[string]struct{}, len(series))
-	for _, s := range series {
-		set[s.Id] = struct{}{}
+	set := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		set[row.ID] = struct{}{}
 	}
 	return set, nil
 }

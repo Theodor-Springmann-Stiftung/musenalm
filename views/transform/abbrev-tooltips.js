@@ -65,10 +65,25 @@ export class AbbreviationTooltips extends HTMLElement {
 	constructor() {
 		super();
 		this._abbrevMap = AbbreviationTooltips.defaultAbbrevMap;
+		this._renderScheduled = false;
+	}
+
+	_scheduleRender() {
+		if (this._renderScheduled) {
+			return;
+		}
+		this._renderScheduled = true;
+		queueMicrotask(() => {
+			this._renderScheduled = false;
+			if (!this.isConnected) {
+				return;
+			}
+			this.render();
+		});
 	}
 
 	connectedCallback() {
-		this.render();
+		this._scheduleRender();
 	}
 
 	attributeChangedCallback(name, oldVal, newVal) {
@@ -76,7 +91,7 @@ export class AbbreviationTooltips extends HTMLElement {
 			if (name === "data-abbrevmap") {
 				this._parseAndSetAbbrevMap(newVal);
 			}
-			this.render();
+			this._scheduleRender();
 		}
 	}
 
@@ -95,7 +110,7 @@ export class AbbreviationTooltips extends HTMLElement {
 	setAbbrevMap(map) {
 		if (typeof map === "object" && map !== null) {
 			this._abbrevMap = map;
-			this.render();
+			this._scheduleRender();
 		}
 	}
 

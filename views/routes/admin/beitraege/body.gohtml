@@ -496,7 +496,11 @@ class="admin-page-shell font-sans pt-0 pb-8">
 
 <script>
 	(() => {
-		const bindFilterSearch = (scope = document) => {
+		const shell = document.querySelector('.admin-page-shell');
+		if (!shell || shell.dataset.beitraegeBound === 'true') return;
+		shell.dataset.beitraegeBound = 'true';
+
+		const bindFilterSearch = (scope = shell) => {
 			const roots = scope.matches?.('[data-role="beitraege-filter"]')
 				? [scope]
 				: scope.querySelectorAll?.('[data-role="beitraege-filter"]') || [];
@@ -506,31 +510,32 @@ class="admin-page-shell font-sans pt-0 pb-8">
 				const list = root.querySelector('[data-role="filter-list"]');
 				if (!list || !input) return;
 				root.dataset.filterSearchBound = 'true';
-				input.addEventListener('input', () => {
+				const items = Array.from(list.querySelectorAll('[data-role="filter-item"]')).map((el) => {
+					const rawLabel = el.getAttribute('data-label') || '';
+					return { el, isAll: rawLabel === 'Alle', label: rawLabel.toLowerCase() };
+				});
+				let debounceTimer = null;
+				const applyQuery = () => {
 					const query = input.value.trim().toLowerCase();
-					list.querySelectorAll('[data-role="filter-item"]').forEach((item) => {
-						const label = (item.getAttribute('data-label') || '').toLowerCase();
-						if (item.getAttribute('data-label') === 'Alle') {
-							return;
-						}
-						item.classList.toggle('hidden', query !== '' && !label.includes(query));
-					});
+					for (let i = 0; i < items.length; i += 1) {
+						const item = items[i];
+						if (item.isAll) continue;
+						item.el.classList.toggle('hidden', query !== '' && !item.label.includes(query));
+					}
+				};
+				input.addEventListener('input', () => {
+					if (debounceTimer) window.clearTimeout(debounceTimer);
+					if (input.value === '') {
+						applyQuery();
+						return;
+					}
+					debounceTimer = window.setTimeout(applyQuery, 60);
 				});
 			});
 		};
 
-		bindFilterSearch(document);
-		document.body.addEventListener('htmx:afterSwap', (event) => {
-			const target = event.target?.closest?.('[data-role="beitraege-filter"]') || event.target;
-			bindFilterSearch(target);
-		});
-	})();
-
-	(() => {
 		const collapseState = window.__beitraegeCollapsedBands || (window.__beitraegeCollapsedBands = {});
-
 		const getBandState = (bandId) => collapseState[String(bandId)] === true;
-
 		const setBandState = (bandId, collapsed) => {
 			const key = String(bandId);
 			if (collapsed) {
@@ -561,185 +566,159 @@ class="admin-page-shell font-sans pt-0 pb-8">
 			icon.classList.toggle("ri-arrow-right-s-line", collapsed);
 		};
 
-		const bindGroupCollapse = (scope = document) => {
+		const syncCollapsedGroups = (scope = shell) => {
+			if (Object.keys(collapseState).length === 0) return;
 			const groups = scope.matches?.("[data-role='beitraege-group']")
 				? [scope]
 				: scope.querySelectorAll?.("[data-role='beitraege-group']") || [];
-
 			groups.forEach((group) => {
 				const bandId = group.dataset.bandId;
-				const toggles = group.querySelectorAll("[data-role='beitraege-group-toggle']");
-				if (!bandId || !toggles.length) {
-					return;
+				if (bandId && getBandState(bandId)) {
+					applyGroupState(group, true);
 				}
-
-				if (group.dataset.collapseBound !== "true") {
-					toggles.forEach((toggle) => {
-						toggle.addEventListener("click", () => {
-							const nextCollapsed = !getBandState(bandId);
-							setBandState(bandId, nextCollapsed);
-							applyGroupState(group, nextCollapsed);
-						});
-					});
-					group.dataset.collapseBound = "true";
-				}
-
-				applyGroupState(group, getBandState(bandId));
 			});
 		};
 
-		bindGroupCollapse(document);
-		document.body.addEventListener("htmx:afterSwap", (event) => {
-			const target = event.target;
-			if (!target) return;
-			if (target.id === "admin-beitraege-results" || target.id === "admin-beitraege-groups" || target.closest?.("#admin-beitraege-results")) {
-				bindGroupCollapse(target);
-			}
-		});
-	})();
-
-	(() => {
-		const initViewOptions = () => {
-			const toggleRoot = document.querySelector('[data-role="beitraege-view-toggle"]');
-			if (!toggleRoot) {
-				return;
-			}
-
-			const storageKey = 'admin-beitraege-view-options';
-			const defaults = {
-				"alm-number": true,
-				"page": true,
-				"type": true,
-				"responsibility": true,
-				"linked-agents": true,
-				"incipit": true,
-				"annotation": true,
-				"scans": true,
-				"status": true,
-			};
-
-			let state = { ...defaults };
-			try {
-				const raw = window.localStorage.getItem(storageKey);
-				if (raw) {
-					state = { ...defaults, ...JSON.parse(raw) };
-				}
-			} catch {}
-			state["alm-number"] = true;
-			state["status"] = true;
-
-			const selectors = {
-				"alm-number": "[data-role='beitraege-ref-number']",
-				"page": "[data-role='beitraege-page-pill']",
-				"type": "[data-role='beitraege-type-group']",
-				"responsibility": "[data-role='beitraege-content-responsibility']",
-				"linked-agents": "[data-role='beitraege-content-linked-agents']",
-				"incipit": "[data-role='beitraege-content-incipit']",
-				"annotation": "[data-role='beitraege-content-annotation']",
-				"status": "[data-role='beitraege-status']",
-			};
-
-			const applyState = () => {
-				Object.entries(selectors).forEach(([key, selector]) => {
-					document.querySelectorAll(selector).forEach((el) => {
-						el.style.display = state[key] ? '' : 'none';
-					});
-				});
-
-				document.querySelectorAll("[data-role='beitraege-col-type']").forEach((el) => {
-					el.style.display = state.type ? '' : 'none';
-				});
-				document.querySelectorAll("[data-role='beitraege-col-scans']").forEach((el) => {
-					el.style.display = state.scans ? '' : 'none';
-				});
-				document.querySelectorAll("[data-role='beitraege-col-page']").forEach((el) => {
-					el.style.display = state.page ? '' : 'none';
-				});
-
-				document.querySelectorAll("[data-role='beitraege-row']").forEach((row) => {
-					const columns = ['5.5rem'];
-					if (state.page) columns.push('3.5rem');
-					if (state.type) columns.push('8rem');
-					columns.push('minmax(0,1fr)');
-					if (state.scans) columns.push('5.5rem');
-					columns.push('auto');
-					columns.push('auto');
-					row.style.gridTemplateColumns = columns.join(' ');
-				});
-			};
-
-			if (toggleRoot.dataset.viewToggleBound !== 'true') {
-				toggleRoot.querySelectorAll('input[data-col]').forEach((input) => {
-					const key = input.dataset.col;
-					input.checked = !!state[key];
-					input.addEventListener('change', () => {
-						state[key] = input.checked;
-						state["alm-number"] = true;
-						state["status"] = true;
-						applyState();
-						try {
-							window.localStorage.setItem(storageKey, JSON.stringify(state));
-						} catch {}
-					});
-				});
-				toggleRoot.dataset.viewToggleBound = 'true';
-			} else {
-				toggleRoot.querySelectorAll('input[data-col]').forEach((input) => {
-					input.checked = !!state[input.dataset.col];
-				});
-			}
-
-			window.__applyBeitraegeViewState = applyState;
-			applyState();
+		const storageKey = 'admin-beitraege-view-options';
+		const defaults = {
+			"alm-number": true,
+			"page": true,
+			"type": true,
+			"responsibility": true,
+			"linked-agents": true,
+			"incipit": true,
+			"annotation": true,
+			"scans": true,
+			"status": true,
+		};
+		const viewSelectors = {
+			"alm-number": "[data-role='beitraege-ref-number']",
+			"page": "[data-role='beitraege-page-pill']",
+			"type": "[data-role='beitraege-type-group']",
+			"responsibility": "[data-role='beitraege-content-responsibility']",
+			"linked-agents": "[data-role='beitraege-content-linked-agents']",
+			"incipit": "[data-role='beitraege-content-incipit']",
+			"annotation": "[data-role='beitraege-content-annotation']",
+			"status": "[data-role='beitraege-status']",
 		};
 
-		initViewOptions();
-		document.body.addEventListener('htmx:afterSwap', (event) => {
-			const target = event.target;
-			if (!target) return;
-			if (target.id === 'admin-beitraege-results' || target.id === 'admin-beitraege-groups' || target.closest?.('#admin-beitraege-results')) {
-				initViewOptions();
-				window.__applyBeitraegeViewState?.();
+		let viewState = { ...defaults };
+		try {
+			const raw = window.localStorage.getItem(storageKey);
+			if (raw) {
+				viewState = { ...defaults, ...JSON.parse(raw) };
 			}
-		});
-	})();
+		} catch {}
+		viewState["alm-number"] = true;
+		viewState["status"] = true;
 
-	(() => {
+		let viewCustomized = Object.keys(defaults).some((key) => !viewState[key]);
+
+		const applyViewState = (scope = shell, force = false) => {
+			if (!force && !viewCustomized) {
+				return;
+			}
+			const root = scope || shell;
+			Object.entries(viewSelectors).forEach(([key, selector]) => {
+				const display = viewState[key] ? '' : 'none';
+				root.querySelectorAll(selector).forEach((el) => {
+					el.style.display = display;
+				});
+			});
+
+			const typeDisplay = viewState.type ? '' : 'none';
+			const scansDisplay = viewState.scans ? '' : 'none';
+			const pageDisplay = viewState.page ? '' : 'none';
+			root.querySelectorAll("[data-role='beitraege-col-type']").forEach((el) => {
+				el.style.display = typeDisplay;
+			});
+			root.querySelectorAll("[data-role='beitraege-col-scans']").forEach((el) => {
+				el.style.display = scansDisplay;
+			});
+			root.querySelectorAll("[data-role='beitraege-col-page']").forEach((el) => {
+				el.style.display = pageDisplay;
+			});
+
+			const columns = ['5.5rem'];
+			if (viewState.page) columns.push('3.5rem');
+			if (viewState.type) columns.push('8rem');
+			columns.push('minmax(0,1fr)');
+			if (viewState.scans) columns.push('5.5rem');
+			columns.push('auto');
+			columns.push('auto');
+			const templateColumns = columns.join(' ');
+			root.querySelectorAll("[data-role='beitraege-row']").forEach((row) => {
+				row.style.gridTemplateColumns = templateColumns;
+			});
+		};
+
+		const toggleRoot = shell.querySelector('[data-role="beitraege-view-toggle"]');
+		if (toggleRoot && toggleRoot.dataset.viewToggleBound !== 'true') {
+			toggleRoot.querySelectorAll('input[data-col]').forEach((input) => {
+				const key = input.dataset.col;
+				input.checked = !!viewState[key];
+				input.addEventListener('change', () => {
+					viewState[key] = input.checked;
+					viewState["alm-number"] = true;
+					viewState["status"] = true;
+					viewCustomized = Object.keys(defaults).some((k) => !viewState[k]);
+					applyViewState(shell, true);
+					try {
+						window.localStorage.setItem(storageKey, JSON.stringify(viewState));
+					} catch {}
+				});
+			});
+			toggleRoot.dataset.viewToggleBound = 'true';
+		}
+		window.__applyBeitraegeViewState = () => applyViewState(shell, true);
+
 		const applySearchHighlights = () => {
 			if (typeof Mark !== 'function') return;
-			const root = document.getElementById('admin-beitraege-results');
+			const root = shell.querySelector('#admin-beitraege-results');
 			if (!root) return;
 			const search = (root.dataset.search || '').trim();
-			const elements = root.querySelectorAll('.beitraege-admin-search-text');
-			if (!elements.length) return;
-			const instance = new Mark(elements);
+			if (!search) {
+				if (root.dataset.highlighted === 'true') {
+					const elements = root.querySelectorAll('.beitraege-admin-search-text');
+					if (elements.length) {
+						new Mark(elements).unmark();
+					}
+					root.dataset.highlighted = 'false';
+					root.querySelectorAll("[data-role='beitraege-group']").forEach((g) => {
+						delete g.dataset.markedQuery;
+					});
+				}
+				return;
+			}
+			const groups = root.querySelectorAll("[data-role='beitraege-group']");
+			const pendingElements = [];
+			groups.forEach((group) => {
+				if (group.dataset.markedQuery === search) return;
+				group.dataset.markedQuery = search;
+				group.querySelectorAll('.beitraege-admin-search-text').forEach((el) => {
+					pendingElements.push(el);
+				});
+			});
+			if (!pendingElements.length) return;
+			const instance = new Mark(pendingElements);
 			instance.unmark({
 				done: () => {
-					if (!search) return;
 					instance.mark(search, {
 						separateWordSearch: true,
 					});
+					root.dataset.highlighted = 'true';
 				},
 			});
 		};
 
+		let highlightTimer = null;
 		const scheduleHighlights = () => {
-			window.requestAnimationFrame(() => {
-				setTimeout(applySearchHighlights, 50);
-			});
+			if (highlightTimer) window.clearTimeout(highlightTimer);
+			highlightTimer = window.setTimeout(() => {
+				window.requestAnimationFrame(applySearchHighlights);
+			}, 50);
 		};
 
-		scheduleHighlights();
-		document.body.addEventListener('htmx:afterSwap', (event) => {
-			const target = event.target;
-			if (!target) return;
-			if (target.id === 'admin-beitraege-results' || target.id === 'admin-beitraege-groups' || target.closest?.('#admin-beitraege-results')) {
-				scheduleHighlights();
-			}
-		});
-	})();
-
-	(() => {
 		const dialog = document.getElementById("beitraege-delete-dialog");
 		const titleEl = document.getElementById("beitraege-delete-dialog-title");
 		const cancelBtn = dialog?.querySelector("[data-role='beitraege-delete-cancel']");
@@ -748,9 +727,7 @@ class="admin-page-shell font-sans pt-0 pb-8">
 		let pendingDelete = null;
 
 		const setMessage = (text, type = "error") => {
-			if (!messageEl) {
-				return;
-			}
+			if (!messageEl) return;
 			const value = (text || "").trim();
 			messageEl.textContent = value;
 			messageEl.className = "mt-3 rounded-xs border px-3 py-2 text-sm font-semibold";
@@ -770,30 +747,6 @@ class="admin-page-shell font-sans pt-0 pb-8">
 			htmx.ajax("GET", `/admin/beitraege/results/${params}`, {
 				target: "#admin-beitraege-results",
 				swap: "outerHTML",
-			});
-		};
-
-		const bindDeleteButtons = (scope = document) => {
-			const buttons = scope.matches?.("[data-role='beitraege-delete']")
-				? [scope]
-				: scope.querySelectorAll?.("[data-role='beitraege-delete']") || [];
-			buttons.forEach((button) => {
-				if (button.dataset.deleteBound === "true") {
-					return;
-				}
-				button.dataset.deleteBound = "true";
-				button.addEventListener("click", () => {
-					pendingDelete = {
-						entryMusenalmID: button.dataset.entryMusenalmId || "",
-						contentID: button.dataset.contentId || "",
-						title: button.dataset.title || "",
-					};
-					if (titleEl) {
-						titleEl.textContent = pendingDelete.title;
-						titleEl.style.display = pendingDelete.title ? "" : "none";
-					}
-					dialog?.showModal();
-				});
 			});
 		};
 
@@ -844,14 +797,54 @@ class="admin-page-shell font-sans pt-0 pb-8">
 			}
 		});
 
-		bindDeleteButtons(document);
-		document.body.addEventListener("htmx:afterSwap", (event) => {
-			const target = event.target;
-			if (!target) return;
-			if (target.id === "admin-beitraege-results" || target.closest?.("#admin-beitraege-results")) {
-				bindDeleteButtons(target);
+		shell.addEventListener("click", (event) => {
+			const toggle = event.target?.closest?.("[data-role='beitraege-group-toggle']");
+			if (toggle) {
+				const group = toggle.closest("[data-role='beitraege-group']");
+				const bandId = group?.dataset?.bandId;
+				if (group && bandId) {
+					const nextCollapsed = !getBandState(bandId);
+					setBandState(bandId, nextCollapsed);
+					applyGroupState(group, nextCollapsed);
+				}
+				return;
+			}
+
+			const deleteButton = event.target?.closest?.("[data-role='beitraege-delete']");
+			if (deleteButton) {
+				pendingDelete = {
+					entryMusenalmID: deleteButton.dataset.entryMusenalmId || "",
+					contentID: deleteButton.dataset.contentId || "",
+					title: deleteButton.dataset.title || "",
+				};
+				if (titleEl) {
+					titleEl.textContent = pendingDelete.title;
+					titleEl.style.display = pendingDelete.title ? "" : "none";
+				}
+				dialog?.showModal();
 			}
 		});
-	})();
 
+		shell.addEventListener("htmx:afterSwap", (event) => {
+			const target = event.target;
+			if (!target) return;
+
+			const filterRoot = target.closest?.('[data-role="beitraege-filter"]');
+			if (filterRoot) {
+				bindFilterSearch(filterRoot);
+				return;
+			}
+
+			if (target.id === 'admin-beitraege-results' || target.id === 'admin-beitraege-groups' || target.closest?.('#admin-beitraege-results')) {
+				syncCollapsedGroups(target);
+				applyViewState(target);
+				scheduleHighlights();
+			}
+		});
+
+		bindFilterSearch(shell);
+		syncCollapsedGroups(shell);
+		applyViewState(shell);
+		scheduleHighlights();
+	})();
 </script>

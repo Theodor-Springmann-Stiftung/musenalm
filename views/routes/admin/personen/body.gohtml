@@ -523,7 +523,8 @@ class="admin-page-shell font-sans pt-0 pb-8">
 			}
 		};
 
-		document.body.addEventListener("click", async (event) => {
+		const pageShell = dialog?.closest(".admin-page-shell") || document.getElementById("admin-main-content") || document.body;
+		pageShell.addEventListener("click", async (event) => {
 			const button = event.target.closest("[data-role='personen-admin-delete']");
 			if (!button) return;
 			event.preventDefault();

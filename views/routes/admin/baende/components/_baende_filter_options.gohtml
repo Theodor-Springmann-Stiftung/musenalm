@@ -3,7 +3,7 @@
 <div class="p-3">
 	<a data-role="filter-item"
 		data-label="Alle"
-		:href="buildPageUrl({ ['{{ $model.Kind }}']: '', offset: 0 })"
+		href="/admin/baende/?offset=0"
 		hx-indicator="#{{ $model.SpinnerID }}"
 		@click.prevent="
 			const root = $el.closest('details');
@@ -22,20 +22,32 @@
 			<input data-role="filter-search" type="search" autocomplete="off" placeholder="{{ $model.Placeholder }}" class="w-full rounded border border-stone-200 px-2 py-1 text-sm" />
 		</div>
 	{{- end -}}
-	<div class="mt-2 flex max-h-80 flex-col gap-0.5 overflow-auto rounded-sm border border-stone-100 text-sm text-gray-700" data-role="filter-list">
+	<div
+		class="mt-2 flex max-h-80 flex-col gap-0.5 overflow-auto rounded-sm border border-stone-100 text-sm text-gray-700"
+		data-role="filter-list"
+		x-effect="
+			const active = {{ $model.Kind }};
+			$el.querySelectorAll('[data-role=filter-item]').forEach((item) => {
+				const on = active !== '' && item.dataset.value === active;
+				item.classList.toggle('bg-stone-100', on);
+				item.classList.toggle('font-semibold', on);
+			});
+		"
+		@click.prevent="
+			const item = $event.target.closest('[data-role=filter-item]');
+			if (!item) return;
+			const root = $el.closest('details');
+			const input = root?.querySelector('[data-role=filter-search]');
+			if (input) { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); }
+			if (root) root.open = false;
+			selectNamedFilter('{{ $model.Kind }}', item.dataset.value || '', item.dataset.label || '', '#{{ $model.SpinnerID }}', item);
+		">
 		{{- range $_, $option := $model.Options -}}
 			<a data-role="filter-item"
+				data-value="{{ $option.Value }}"
 				data-label="{{ $option.Label }}"
-				:href="buildPageUrl({ ['{{ $model.Kind }}']: '{{ $option.Value }}', offset: 0 })"
-				hx-indicator="#{{ $model.SpinnerID }}"
-				@click.prevent="
-					const root = $el.closest('details');
-					const input = root?.querySelector('[data-role=filter-search]');
-					if (input) { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); }
-					root.open = false;
-					selectNamedFilter('{{ $model.Kind }}', {{ printf "%q" $option.Value }}, {{ printf "%q" $option.Label }}, '#{{ $model.SpinnerID }}', $el);
-				"
-				:class="{{ $model.Kind }} === {{ printf "%q" $option.Value }} ? 'bg-stone-100 font-semibold' : ''"
+				href="/admin/baende/?offset=0&{{ $model.Kind }}={{ $option.Value }}"
+				hx-boost="false"
 				class="filter-list-row rounded-sm px-2 py-1 no-underline transition-colors hover:bg-stone-100">
 				{{- if eq $model.Kind "status" -}}
 					<span class="mr-1 inline-flex items-center gap-2">

@@ -30,6 +30,20 @@ func (app *App) HandleCanonicalEffects(pbApp core.App, effects canonical.Mutatio
 	if effects.ResetSeriesOrder {
 		app.ResetSeriesOrderCache()
 	}
+	if effects.ResetBaende ||
+		effects.ResetEntryAgentOrder ||
+		effects.ResetPlaceOrder ||
+		effects.ResetSeriesOrder ||
+		len(effects.UpdateAgents) > 0 ||
+		len(effects.DeleteAgents) > 0 ||
+		len(effects.UpdatePlaces) > 0 ||
+		len(effects.DeletePlaces) > 0 ||
+		len(effects.UpdateSeries) > 0 ||
+		len(effects.DeleteSeries) > 0 ||
+		len(effects.UpdateEntries) > 0 ||
+		len(effects.DeleteEntries) > 0 {
+		app.ResetReihenCommonCache()
+	}
 	if displayPlan := displayRefreshPlanFromEffects(effects); displayPlan.hasWork() {
 		app.ScheduleDisplayCacheRefresh(displayPlan)
 	}

@@ -30,7 +30,13 @@
 	<td class="pt-2 {{ if .expanded }}pb-0{{ else }}pb-2{{ end }} pr-4 whitespace-nowrap text-right w-px">
 		<div class="admin-list-actions items-center gap-3">
 			<div class="admin-list-count flex justify-end whitespace-nowrap">
-				{{- if gt (len .band_links) 0 -}}
+				{{- $bandCount := 0 -}}
+				{{- if .band_count -}}
+					{{- $bandCount = .band_count -}}
+				{{- else if .band_links -}}
+					{{- $bandCount = len .band_links -}}
+				{{- end -}}
+				{{- if gt $bandCount 0 -}}
 					<a
 						href="/admin/baende/?offset=0&sort=title&order=asc&series={{ $series.Id }}"
 						onclick="event.stopPropagation();"
@@ -43,7 +49,7 @@
 						title="Bände anzeigen"
 						aria-label="Bände anzeigen">
 						<i class="ri-book-line"></i>
-						<span>{{ len .band_links }}</span>
+						<span>{{ $bandCount }}</span>
 					</a>
 				{{- else -}}
 					<span class="admin-list-chip pointer-events-none border-stone-200 bg-stone-100 text-stone-400 opacity-60" title="Keine Bände verknüpft" aria-label="Keine Bände verknüpft">

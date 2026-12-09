@@ -35,7 +35,6 @@
 {{- $content := index . 0 -}}
 {{- $entry := index . 1 -}}
 {{- $rcas := index . 2 -}}
-{{- $contentMeta := contentDisplay $content.Id -}}
 
 {{- $singleView := false -}}
 {{- if gt (len .) 4 -}}
@@ -45,6 +44,11 @@
 {{- $entrySubView := false -}}
 {{- if gt (len .) 5 -}}
 	{{- $entrySubView = index . 5 -}}
+{{- end -}}
+
+{{- $contentMeta := false -}}
+{{- if or $singleView $entrySubView -}}
+	{{- $contentMeta = contentDisplay $content.Id -}}
 {{- end -}}
 
 {{- $showExtendedInfo := $entrySubView -}}
@@ -234,6 +238,8 @@
 							<popup-image data-image-url="{{- $scan -}}">
 								<img
 									src="{{- $scan -}}?thumb=300x0"
+									loading="lazy"
+									decoding="async"
 									class="w-36 h-36 object-cover
 						cursor-pointer" />
 							</popup-image>

@@ -20,6 +20,9 @@ var deact_cookie = &http.Cookie{
 
 func Authenticated(app core.App) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
+		if e.Get("user") != nil {
+			return e.Next()
+		}
 		if strings.HasPrefix(e.Request.URL.Path, "/assets") ||
 			strings.HasPrefix(e.Request.URL.Path, "/_") {
 			return e.Next()

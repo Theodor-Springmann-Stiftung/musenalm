@@ -48,9 +48,9 @@ func (p *AlmanachPage) GET(engine *templating.Engine, app core.App) HandleFunc {
 		id := e.Request.PathValue("id")
 		data := make(map[string]any)
 		filters := NewBeitraegeFilterParameters(e)
-		result, err := NewAlmanachEntryResult(app, id)
+		result, err := NewAlmanachPublicResult(app, id, filters)
 		if err != nil {
-			engine.Response404(e, err, nil)
+			return engine.Response404(e, err, nil)
 		}
 		data["result"] = result
 		data["filters"] = filters
@@ -66,7 +66,7 @@ func (p *AlmanachPage) GETContents(engine *templating.Engine, app core.App) Hand
 		filters := NewBeitraegeFilterParameters(e)
 		result, err := NewAlmanachContentsResult(app, id, filters)
 		if err != nil {
-			engine.Response404(e, err, nil)
+			return engine.Response404(e, err, nil)
 		}
 		data["result"] = result
 		data["filters"] = filters
@@ -244,23 +244,26 @@ func NewAlmanachEntryResult(app core.App, id string) (*AlmanachResult, error) {
 	return ret, nil
 }
 
-func NewAlmanachContentsResult(app core.App, id string, params BeitraegeFilterParameters) (*AlmanachResult, error) {
-	entry, err := dbmodels.Entries_MusenalmID(app, id)
+func loadPublicEntryContents(app core.App, entryID string, params BeitraegeFilterParameters) ([]*dbmodels.Content, map[string][]*dbmodels.RContentsAgents, []string, bool, bool, error) {
+	contents := []*dbmodels.Content{}
+	err := app.RecordQuery(dbmodels.CONTENTS_TABLE).
+		Where(dbx.HashExp{dbmodels.ENTRIES_TABLE: entryID}).
+		AndWhere(dbx.Not(dbx.HashExp{dbmodels.EDITSTATE_FIELD: "ToDo"})).
+		All(&contents)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, false, false, err
 	}
 
-	contents, err := dbmodels.Contents_Entry(app, entry.Id)
-	if err != nil {
-		return nil, err
+	hasContents := len(contents) > 0
+	if !hasContents {
+		return contents, map[string][]*dbmodels.RContentsAgents{}, nil, false, false, nil
 	}
-	contents = filterPublicContents(contents)
 
 	types := Types_Contents(contents)
 	hs := HasScans(contents)
 
 	if params.OnlyScans {
-		cscans := []*dbmodels.Content{}
+		cscans := contents[:0]
 		for _, c := range contents {
 			if len(c.Scans()) > 0 {
 				cscans = append(cscans, c)
@@ -270,7 +273,7 @@ func NewAlmanachContentsResult(app core.App, id string, params BeitraegeFilterPa
 	}
 
 	if params.Type != "" {
-		cfiltered := []*dbmodels.Content{}
+		cfiltered := contents[:0]
 	outer:
 		for _, c := range contents {
 			for _, t := range c.MusenalmType() {
@@ -285,26 +288,102 @@ func NewAlmanachContentsResult(app core.App, id string, params BeitraegeFilterPa
 
 	dbmodels.Sort_Contents_Numbering(contents)
 
-	contentsagents, err := dbmodels.RContentsAgents_Contents(app, dbmodels.Ids(contents))
+	caMap := map[string][]*dbmodels.RContentsAgents{}
+	if len(contents) > 0 {
+		contentsagents, err := dbmodels.RContentsAgents_Contents(app, dbmodels.Ids(contents))
+		if err != nil {
+			return nil, nil, nil, false, false, err
+		}
+		for _, r := range contentsagents {
+			caMap[r.Content()] = append(caMap[r.Content()], r)
+		}
+		filterContentsAgentMapByPublicIDs(app, caMap)
+	}
+
+	return contents, caMap, types, hs, hasContents, nil
+}
+
+func NewAlmanachPublicResult(app core.App, id string, params BeitraegeFilterParameters) (*AlmanachResult, error) {
+	entry, err := dbmodels.Entries_MusenalmID(app, id)
 	if err != nil {
 		return nil, err
 	}
-	caMap := map[string][]*dbmodels.RContentsAgents{}
-	for _, r := range contentsagents {
-		caMap[r.Content()] = append(caMap[r.Content()], r)
-	}
-	filterContentsAgentMapByPublicIDs(app, caMap)
 
-	ret := &AlmanachResult{
+	srelations, err := dbmodels.REntriesSeries_Entry(app, entry.Id)
+	if err != nil {
+		return nil, err
+	}
+	srelationsMap := make(map[string]*dbmodels.REntriesSeries, len(srelations))
+	for _, r := range srelations {
+		srelationsMap[r.Series()] = r
+	}
+
+	entriesagents, err := dbmodels.REntriesAgents_Entry(app, entry.Id)
+	if err != nil {
+		return nil, err
+	}
+	entriesagents = filterEntriesAgentsByPublicIDs(app, entriesagents)
+
+	prevByTitle, nextByTitle, err := entryNeighborsByPreferredTitle(app, entry.Id)
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := dbmodels.Items_Entry(app, entry.Id)
+	if err != nil {
+		return nil, err
+	}
+	publicItems := make([]*dbmodels.Item, 0, len(items))
+	nonPublicItems := make([]*dbmodels.Item, 0)
+	for _, item := range items {
+		if item.Public() {
+			publicItems = append(publicItems, item)
+		} else {
+			nonPublicItems = append(nonPublicItems, item)
+		}
+	}
+
+	contents, caMap, types, hs, hasContents, err := loadPublicEntryContents(app, entry.Id, params)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AlmanachResult{
+		Entry:           entry,
+		SeriesRelations: srelations,
+		Contents:        contents,
+		PublicItems:     publicItems,
+		NonPublicItems:  nonPublicItems,
+		EntriesSeries:   srelationsMap,
+		EntriesAgents:   entriesagents,
+		ContentsAgents:  caMap,
+		Types:           types,
+		HasScans:        hs,
+		HasContents:     hasContents,
+		PrevByTitle:     prevByTitle,
+		NextByTitle:     nextByTitle,
+	}, nil
+}
+
+func NewAlmanachContentsResult(app core.App, id string, params BeitraegeFilterParameters) (*AlmanachResult, error) {
+	entry, err := dbmodels.Entries_MusenalmID(app, id)
+	if err != nil {
+		return nil, err
+	}
+
+	contents, caMap, types, hs, hasContents, err := loadPublicEntryContents(app, entry.Id, params)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AlmanachResult{
 		Entry:          entry,
 		Contents:       contents,
 		ContentsAgents: caMap,
 		Types:          types,
 		HasScans:       hs,
-		HasContents:    len(contents) > 0,
-	}
-
-	return ret, nil
+		HasContents:    hasContents,
+	}, nil
 }
 
 func NewAlmanachResult(app core.App, id string, params BeitraegeFilterParameters) (*AlmanachResult, error) {
@@ -422,29 +501,7 @@ func NewAlmanachResult(app core.App, id string, params BeitraegeFilterParameters
 }
 
 func entryNeighborsByPreferredTitle(app core.App, entryID string) (*dbmodels.Entry, *dbmodels.Entry, error) {
-	entries, err := getSortedEntries(app)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(entries) == 0 {
-		return nil, nil, nil
-	}
-
-	for index, item := range entries {
-		if item.Id != entryID {
-			continue
-		}
-		var prev *dbmodels.Entry
-		var next *dbmodels.Entry
-		if index > 0 {
-			prev = entries[index-1]
-		}
-		if index+1 < len(entries) {
-			next = entries[index+1]
-		}
-		return prev, next, nil
-	}
-	return nil, nil, nil
+	return musapp.GetEntryNeighborsByTitle(app, entryID)
 }
 
 func Types_Contents(contents []*dbmodels.Content) []string {

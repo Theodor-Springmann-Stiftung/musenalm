@@ -196,51 +196,58 @@
 <script>
 	(() => {
 		const toggleRoot = document.querySelector('[data-role="baende-column-toggle"]');
-		if (toggleRoot) {
-			const storageKey = "baende-columns-v5";
+		if (!toggleRoot) return;
+		const storageKey = "baende-columns-v5";
+		const checkboxes = toggleRoot.querySelectorAll('input[type="checkbox"][data-col]');
+		const applyColumnVisibility = (scope = document) => {
+			checkboxes.forEach((checkbox) => {
+				const col = checkbox.getAttribute("data-col");
+				const visible = checkbox.checked;
+				scope.querySelectorAll(`.col-${col}`).forEach((el) => {
+					el.classList.toggle("hidden", !visible);
+				});
+				scope.querySelectorAll(`.detail-if-col-hidden-${col}`).forEach((el) => {
+					el.classList.toggle("hidden", visible);
+				});
+			});
+		};
+		window.applyBaendeColumnVisibility = applyColumnVisibility;
+
+		if (!toggleRoot.dataset.baendeColumnsBound) {
+			toggleRoot.dataset.baendeColumnsBound = "true";
 			let saved = null;
 			try {
 				saved = JSON.parse(localStorage.getItem(storageKey) || "null");
 			} catch {
 				saved = null;
 			}
-			const checkboxes = toggleRoot.querySelectorAll('input[type="checkbox"][data-col]');
-			const applyColumnVisibility = () => {
-				checkboxes.forEach((checkbox) => {
-					const col = checkbox.getAttribute("data-col");
-					const visible = checkbox.checked;
-					document.querySelectorAll(`.col-${col}`).forEach((el) => {
-						el.classList.toggle("hidden", !visible);
-					});
-					document.querySelectorAll(`.detail-if-col-hidden-${col}`).forEach((el) => {
-						el.classList.toggle("hidden", visible);
-					});
-				});
-			};
-			window.applyBaendeColumnVisibility = applyColumnVisibility;
-
 			checkboxes.forEach((checkbox) => {
 				const col = checkbox.getAttribute("data-col");
 				if (saved && typeof saved[col] === "boolean") {
 					checkbox.checked = saved[col];
 				}
-				checkbox.addEventListener("change", (event) => {
+				checkbox.addEventListener("change", () => {
 					const nextState = {};
 					checkboxes.forEach((cb) => {
 						const key = cb.getAttribute("data-col");
 						nextState[key] = cb.checked;
 					});
 					localStorage.setItem(storageKey, JSON.stringify(nextState));
-					applyColumnVisibility();
+					applyColumnVisibility(document);
 				});
 			});
-			applyColumnVisibility();
-			if (!document.body.dataset.baendeColumnsBound) {
-				document.body.dataset.baendeColumnsBound = "true";
-				document.body.addEventListener("htmx:afterSwap", () => {
-					window.applyBaendeColumnVisibility?.();
-				});
-			}
+		}
+
+		const resultsRoot = document.getElementById("baenderesults");
+		applyColumnVisibility(resultsRoot || document);
+
+		if (!document.body.dataset.baendeColumnsSwapBound) {
+			document.body.dataset.baendeColumnsSwapBound = "true";
+			document.body.addEventListener("htmx:afterSwap", (event) => {
+				const target = event.detail?.target;
+				if (!target || target.id !== "baende-table-body") return;
+				window.applyBaendeColumnVisibility?.(target);
+			});
 		}
 	})();
 </script>

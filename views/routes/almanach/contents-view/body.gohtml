@@ -1,6 +1,6 @@
 {{ $model := . }}
 
-{{- if $model.result.Contents | len -}}
+{{- if $model.result.HasContents -}}
 	{{ template "_contents" $model }}
 {{- else -}}
 	<div id="almanachcontents"></div>
