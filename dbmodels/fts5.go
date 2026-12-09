@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/helpers/datatypes"
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -15,8 +16,11 @@ import (
 )
 
 const (
-	FTS5_PREFIX = "fts5_"
-	DIVIDER_STR = "; "
+	FTS5_PREFIX              = "fts5_"
+	DIVIDER_STR              = "; "
+	PUBLIC_PLACES_FTS5_FIELD = "public_places"
+	PUBLIC_AGENTS_FTS5_FIELD = "public_agents"
+	PUBLIC_SERIES_FTS5_FIELD = "public_series"
 )
 
 var SERIES_FTS5_FIELDS = []string{
@@ -73,6 +77,9 @@ var ENTRIES_FTS5_FIELDS = []string{
 	PLACES_TABLE,
 	AGENTS_TABLE,
 	SERIES_TABLE,
+	PUBLIC_PLACES_FTS5_FIELD,
+	PUBLIC_AGENTS_FTS5_FIELD,
+	PUBLIC_SERIES_FTS5_FIELD,
 	MUSENALMID_FIELD,
 	ANNOTATION_FIELD,
 	COMMENT_FIELD,
@@ -93,6 +100,7 @@ var CONTENTS_FTS5_FIELDS = []string{
 	DIMENSIONS_FIELD,
 	ENTRIES_TABLE,
 	AGENTS_TABLE,
+	PUBLIC_AGENTS_FTS5_FIELD,
 	MUSENALMID_FIELD,
 	MUSENALM_INHALTE_TYPE_FIELD,
 	ANNOTATION_FIELD,
@@ -124,6 +132,7 @@ func NormalizeQuery(query string) Query {
 
 	isInQuotes := false
 	isExcluded := false
+	canStartExclusion := true
 
 	var cToken strings.Builder
 
@@ -132,22 +141,25 @@ func NormalizeQuery(query string) Query {
 			return
 		}
 
-		t := cToken.String()
-		if len(t) < 3 && isExcluded {
+		t := strings.TrimSpace(cToken.String())
+		if t == "" {
+			return
+		}
+
+		runeLen := utf8.RuneCountInString(t)
+		if runeLen < 3 && isExcluded {
 			unsafeE = append(unsafeE, t)
 			return
-		} else if len(t) < 3 {
+		} else if runeLen < 3 {
 			unsafeI = append(unsafeI, t)
 			return
 		}
 
-		if len(t) >= 3 && isExcluded {
+		if isExcluded {
 			exclude = append(exclude, t)
 			return
-		} else if len(t) >= 3 {
-			include = append(include, t)
-			return
 		}
+		include = append(include, t)
 	}
 
 	reset := func() {
@@ -165,18 +177,26 @@ func NormalizeQuery(query string) Query {
 		if r == '"' {
 			if isInQuotes {
 				addToken()
+				canStartExclusion = false
 			} else if cToken.Len() == 0 {
 				isInQuotes = true
+				canStartExclusion = false
+			} else {
+				addToken()
+				canStartExclusion = false
 			}
-			// INFO: - is punctuation, so the order of cases is important
-		} else if r == 45 && cToken.Len() == 0 {
+		} else if r == '-' && !isInQuotes && cToken.Len() == 0 && canStartExclusion {
 			isExcluded = true
+			canStartExclusion = false
 		} else if unicode.IsSpace(r) && !isInQuotes {
 			addToken()
+			canStartExclusion = true
 		} else if unicode.IsPunct(r) && !isInQuotes {
 			addToken()
+			canStartExclusion = false
 		} else {
 			cToken.WriteRune(r)
+			canStartExclusion = false
 		}
 	}
 
@@ -259,7 +279,7 @@ func CreateFTS5TableQuery(tablename string, fields ...string) string {
 		FTS5TableName(tablename) +
 		" USING fts5(" +
 		ID_FIELD +
-		", "
+		" UNINDEXED, "
 	for i, f := range fields {
 		str += f
 		if i < len(fields)-1 {
@@ -385,23 +405,82 @@ func BulkInsertFTS5Content(query *dbx.Query, content *Content, entry *Entry, age
 	)
 }
 
+func formatAgentFTS5(agent *Agent) string {
+	if agent == nil {
+		return ""
+	}
+	name := strings.TrimSpace(agent.Name())
+	pseudo := strings.TrimSpace(agent.Pseudonyms())
+	if pseudo != "" && pseudo != name {
+		if name == "" {
+			return pseudo
+		}
+		return name + " " + pseudo
+	}
+	return name
+}
+
+func formatPlaceFTS5(place *Place) string {
+	if place == nil {
+		return ""
+	}
+	name := strings.TrimSpace(place.Name())
+	pseudo := strings.TrimSpace(place.Pseudonyms())
+	if pseudo != "" && pseudo != name {
+		if name == "" {
+			return pseudo
+		}
+		return name + " " + pseudo
+	}
+	return name
+}
+
+func formatSeriesFTS5(series *Series) string {
+	if series == nil {
+		return ""
+	}
+	title := strings.TrimSpace(series.Title())
+	pseudo := strings.TrimSpace(series.Pseudonyms())
+	if pseudo != "" && pseudo != title {
+		if title == "" {
+			return pseudo
+		}
+		return title + " " + pseudo
+	}
+	return title
+}
+
 func FTS5ValuesContent(content *Content, entry *Entry, agents []*Agent) []string {
 	agentstring := ""
+	publicAgentString := ""
 	if agents != nil {
-		agentstring = datatypes.SliceJoin(agents, DIVIDER_STR, func(agent *Agent) string {
-			if agent == nil {
+		agentstring = datatypes.SliceJoin(agents, DIVIDER_STR, formatAgentFTS5)
+		publicAgentString = datatypes.SliceJoin(agents, DIVIDER_STR, func(agent *Agent) string {
+			if agent == nil || agent.EditState() == "ToDo" {
 				return ""
 			}
-			return agent.Name()
+			return formatAgentFTS5(agent)
 		})
 	}
 
-	entrystring := entry.PreferredTitle()
-	if entry.Year() != 0 {
-		entrystring += "; " + strconv.Itoa(entry.Year())
-	} else {
-		entrystring += "; [o.J.]"
+	entrystring := ""
+	if entry != nil {
+		entrystring = entry.PreferredTitle()
+		if entry.Year() != 0 {
+			entrystring += "; " + strconv.Itoa(entry.Year())
+		} else {
+			entrystring += "; [o.J.]"
+		}
 	}
+
+	yearParts := make([]string, 0, 2)
+	if entry != nil && entry.Year() != 0 {
+		yearParts = append(yearParts, strconv.Itoa(entry.Year()))
+	}
+	if content.Year() != 0 && (entry == nil || content.Year() != entry.Year()) {
+		yearParts = append(yearParts, strconv.Itoa(content.Year()))
+	}
+	yearstring := strings.Join(yearParts, " ")
 
 	typestring := ""
 	for _, typ := range content.MusenalmType() {
@@ -418,11 +497,12 @@ func FTS5ValuesContent(content *Content, entry *Entry, agents []*Agent) []string
 		content.ResponsibilityStmt(),
 		content.PublicationStmt(),
 		content.PlaceStmt(),
-		strconv.Itoa(content.Year()),
+		yearstring,
 		content.Extent(),
 		content.Dimensions(),
 		entrystring,
 		agentstring,
+		publicAgentString,
 		strconv.Itoa(content.MusenalmID()),
 		typestring,
 		datatypes.DeleteTags(content.Annotation()),
@@ -432,34 +512,46 @@ func FTS5ValuesContent(content *Content, entry *Entry, agents []*Agent) []string
 
 func FTS5ValuesEntry(entry *Entry, places []*Place, agents []*Agent, series []*Series) []string {
 	placestring := ""
+	publicPlaceString := ""
 	if places != nil {
-		placestring = datatypes.SliceJoin(places, DIVIDER_STR, func(place *Place) string {
-			if place == nil {
+		placestring = datatypes.SliceJoin(places, DIVIDER_STR, formatPlaceFTS5)
+		publicPlaceString = datatypes.SliceJoin(places, DIVIDER_STR, func(place *Place) string {
+			if place == nil || place.EditState() == "ToDo" {
 				return ""
 			}
-			return place.Name()
+			return formatPlaceFTS5(place)
 		})
 	}
 
 	agentstring := ""
+	publicAgentString := ""
 	if agents != nil {
-		agentstring = datatypes.SliceJoin(agents, DIVIDER_STR, func(agent *Agent) string {
-			if agent == nil {
+		agentstring = datatypes.SliceJoin(agents, DIVIDER_STR, formatAgentFTS5)
+		publicAgentString = datatypes.SliceJoin(agents, DIVIDER_STR, func(agent *Agent) string {
+			if agent == nil || agent.EditState() == "ToDo" {
 				return ""
 			}
-			return agent.Name()
+			return formatAgentFTS5(agent)
 		})
 	}
 
 	seriesstring := ""
+	publicSeriesString := ""
 	if series != nil {
-		seriesstring = datatypes.SliceJoin(series, DIVIDER_STR, func(series *Series) string {
-			if series == nil {
+		seriesstring = datatypes.SliceJoin(series, DIVIDER_STR, formatSeriesFTS5)
+		publicSeriesString = datatypes.SliceJoin(series, DIVIDER_STR, func(s *Series) string {
+			if s == nil || s.EditState() == "ToDo" {
 				return ""
 			}
-			return series.Title()
+			return formatSeriesFTS5(s)
 		})
 	}
+
+	yearstring := ""
+	if entry.Year() != 0 {
+		yearstring = strconv.Itoa(entry.Year())
+	}
+
 	return []string{
 		entry.PreferredTitle(),
 		entry.VariantTitle(),
@@ -471,13 +563,16 @@ func FTS5ValuesEntry(entry *Entry, places []*Place, agents []*Agent, series []*S
 		entry.PublicationStmt(),
 		entry.PlaceStmt(),
 		entry.Edition(),
-		strconv.Itoa(entry.Year()),
+		yearstring,
 		entry.Extent(),
 		entry.Dimensions(),
 		entry.References(),
 		placestring,
 		agentstring,
 		seriesstring,
+		publicPlaceString,
+		publicAgentString,
+		publicSeriesString,
 		strconv.Itoa(entry.MusenalmID()),
 		datatypes.DeleteTags(entry.Annotation()),
 		datatypes.DeleteTags(entry.Comment()),

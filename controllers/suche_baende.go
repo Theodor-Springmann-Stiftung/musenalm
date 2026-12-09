@@ -58,7 +58,7 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 		entries = append(entries, e)
 	} else {
 		if len(queries) == 0 {
-			return nil, ErrNoQuery
+			return EmptyResultBaende(), nil
 		}
 
 		ids, err := dbmodels.FTS5Search(coreApp, dbmodels.ENTRIES_TABLE, queries...)
@@ -82,13 +82,16 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 
 	entries = filterPublicEntries(entries)
 	entries = filterEntriesByPublicPreferredSeries(coreApp, entries)
+	if len(entries) == 0 {
+		return EmptyResultBaende(), nil
+	}
 
-	resultids := []any{}
+	resultids := make([]any, 0, len(entries))
 	for _, entry := range entries {
 		resultids = append(resultids, entry.Id)
 	}
 
-	entriesmap := make(map[string]*dbmodels.Entry)
+	entriesmap := make(map[string]*dbmodels.Entry, len(entries))
 	for _, entry := range entries {
 		entriesmap[entry.Id] = entry
 	}
@@ -98,9 +101,28 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 		return nil, err
 	}
 
+	// Filter secondary series relations to public series only.
+	secondarySeriesIDSet := make(map[string]struct{}, len(relations))
+	secondarySeriesIDs := make([]any, 0, len(relations))
+	for _, r := range relations {
+		if sid := r.Series(); sid != "" {
+			if _, ok := secondarySeriesIDSet[sid]; !ok {
+				secondarySeriesIDSet[sid] = struct{}{}
+				secondarySeriesIDs = append(secondarySeriesIDs, sid)
+			}
+		}
+	}
+	publicSecondarySeriesIDs, err := dbmodels.PublicSeriesIDSet(coreApp, secondarySeriesIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	relationsmap := make(map[string][]*dbmodels.REntriesSeries)
 	invrelationsmap := make(map[string][]*dbmodels.REntriesSeries)
 	for _, r := range relations {
+		if _, ok := publicSecondarySeriesIDs[r.Series()]; !ok {
+			continue
+		}
 		invrelationsmap[r.Series()] = append(invrelationsmap[r.Series()], r)
 		relationsmap[r.Entry()] = append(relationsmap[r.Entry()], r)
 	}
@@ -148,12 +170,27 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 			}
 			return 1
 		})
-		seriesCountMap := make(map[string]int, len(seenSeriesHits))
+		seriesCountMap := make(map[string]int, len(seenSeriesHits)+1)
 		for sid := range seenSeriesHits {
 			merged := mergeSeriesEntriesForSearch(preferredSeriesMap[sid], invrelationsmap[sid], entriesmap, app.GetSeriesDisplay(sid).EntryOrder)
 			orderedSeriesEntries[sid] = merged
 			seriesCountMap[sid] = len(merged)
 		}
+
+		// Preserve entries that have no public series so they are not dropped when sorting by series.
+		unassigned := []*dbmodels.Entry{}
+		for _, entry := range entries {
+			if entry.Series() == "" && len(relationsmap[entry.Id]) == 0 {
+				unassigned = append(unassigned, entry)
+			}
+		}
+		if len(unassigned) > 0 {
+			dbmodels.Sort_Entries_Year_Title(unassigned)
+			hits = append(hits, "")
+			orderedSeriesEntries[""] = unassigned
+			seriesCountMap[""] = len(unassigned)
+		}
+
 		pages = PagesMapCounts(hits, seriesCountMap, DEFAULT_PAGESIZE_BAENDE)
 	} else {
 		dbmodels.Sort_Entries_Year_Title(entries)
@@ -163,17 +200,18 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 		pages = PagesArray(hits, DEFAULT_PAGESIZE_BAENDE)
 	}
 
-	if params.Page < 1 || params.Page > len(pages) {
-		params.Page = 1
-	}
-
-	if params.Page == len(pages) {
-		hits = hits[pages[params.Page-1]:]
-	} else {
+	pageCount := len(pages) - 1
+	if pageCount > 0 {
+		if params.Page < 1 || params.Page > pageCount {
+			params.Page = 1
+		}
 		hits = hits[pages[params.Page-1]:pages[params.Page]]
+	} else {
+		hits = []string{}
 	}
 
 	return &SearchResultBaende{
+		Queries:                queries,
 		Hits:                   hits,
 		Entries:                entriesmap,
 		EntriesSeries:          relationsmap,
@@ -226,7 +264,18 @@ func (r SearchResultBaende) Count() int {
 }
 
 func (r SearchResultBaende) SeriesCount() int {
-	return len(r.SeriesEntries)
+	seen := make(map[string]struct{}, len(r.SeriesEntries)+len(r.PreferredSeriesEntries))
+	for sid := range r.SeriesEntries {
+		if sid != "" {
+			seen[sid] = struct{}{}
+		}
+	}
+	for sid := range r.PreferredSeriesEntries {
+		if sid != "" {
+			seen[sid] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 
 func filterEntriesAgentMap(app core.App, m map[string][]*dbmodels.REntriesAgents) map[string][]*dbmodels.REntriesAgents {

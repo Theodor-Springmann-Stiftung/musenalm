@@ -282,11 +282,17 @@
 			{{- if eq .parameters.Sort "series" -}}
 				<div class="mt-4">
 					{{- range $_, $hit := $model.result.Hits -}}
-						{{- $series := seriesDisplay $hit -}}
-						<div class="font-serif font-bold py-1 border-b  border-zinc-300 px-3 mt-6">
-							<span class="text-base font-sans pr-2  border-zinc-300">Reihe</span>
-							<span class="pl-2">{{ $series.Name }}</span>
-						</div>
+						{{- if $hit -}}
+							{{- $series := seriesDisplay $hit -}}
+							<div class="font-serif font-bold py-1 border-b  border-zinc-300 px-3 mt-6">
+								<span class="text-base font-sans pr-2  border-zinc-300">Reihe</span>
+								<span class="pl-2">{{ $series.Name }}</span>
+							</div>
+						{{- else -}}
+							<div class="font-serif font-bold py-1 border-b  border-zinc-300 px-3 mt-6">
+								<span class="text-base font-sans pr-2  border-zinc-300">Ohne Reihe</span>
+							</div>
+						{{- end -}}
 						{{- range $_, $entry := index $model.result.OrderedSeriesEntries $hit -}}
 							{{- template "band" (Arr $model $entry false) -}}
 						{{- end -}}
@@ -313,7 +319,7 @@
 	// INFO: we wait a little bit before marking, to settle everything
 		setTimeout(() => {
 			mark_instance.mark('{{ $model.parameters.AllSearchTermsBaende }}', {
-				"seperateWordSearch": true,
+				"separateWordSearch": true,
 			});
 		}, 200);
 	</script>

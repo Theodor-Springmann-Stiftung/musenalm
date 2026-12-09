@@ -3,11 +3,14 @@ package controllers
 import (
 	"database/sql"
 	"maps"
+	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/helpers/datatypes"
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
@@ -70,13 +73,13 @@ func (p *BeitraegeFilterParameters) FieldSetBeitraege() []dbmodels.FTS5QueryRequ
 func (p BeitraegeFilterParameters) ToQueryParams() string {
 	r := ""
 	if p.Agent != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_AGENT + "=" + p.Agent
+		r += "&" + FILTER_PARAM_BEIAEGE_AGENT + "=" + url.QueryEscape(p.Agent)
 	}
 	if p.Type != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_TYPE + "=" + p.Type
+		r += "&" + FILTER_PARAM_BEIAEGE_TYPE + "=" + url.QueryEscape(p.Type)
 	}
 	if p.Year != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_YEAR + "=" + p.Year
+		r += "&" + FILTER_PARAM_BEIAEGE_YEAR + "=" + url.QueryEscape(p.Year)
 	}
 	if p.OnlyScans {
 		r += "&" + FILTER_PARAM_BEIAEGE_ONLYSCANS + "=on"
@@ -88,13 +91,13 @@ func (p BeitraegeFilterParameters) ToQueryParams() string {
 func (p BeitraegeFilterParameters) ToQueryParamsWOScans() string {
 	r := ""
 	if p.Agent != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_AGENT + "=" + p.Agent
+		r += "&" + FILTER_PARAM_BEIAEGE_AGENT + "=" + url.QueryEscape(p.Agent)
 	}
 	if p.Type != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_TYPE + "=" + p.Type
+		r += "&" + FILTER_PARAM_BEIAEGE_TYPE + "=" + url.QueryEscape(p.Type)
 	}
 	if p.Year != "" {
-		r += "&" + FILTER_PARAM_BEIAEGE_YEAR + "=" + p.Year
+		r += "&" + FILTER_PARAM_BEIAEGE_YEAR + "=" + url.QueryEscape(p.Year)
 	}
 
 	return r
@@ -128,8 +131,6 @@ func EmptyResultBeitraege() *SearchResultBeitraege {
 func NewSearchBeitraege(app core.App, params SearchParameters, filters BeitraegeFilterParameters) (*SearchResultBeitraege, error) {
 	contents := []*dbmodels.Content{}
 	queries := params.FieldSetBeitraege()
-	fqueries := filters.FieldSetBeitraege()
-	queries = append(queries, fqueries...)
 
 	if params.AlmString != "" {
 		e, err := dbmodels.Contents_MusenalmID(app, params.AlmString)
@@ -139,31 +140,66 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 			return nil, err
 		}
 
-		contents = append(contents, e)
-	} else {
-		if len(queries) == 0 {
-			return nil, ErrNoQuery
+		contents = filterPublicContents([]*dbmodels.Content{e})
+		if len(contents) == 0 {
+			return EmptyResultBeitraege(), nil
 		}
+	} else {
+		var cs []*dbmodels.Content
+		if len(queries) > 0 {
+			hits, err := dbmodels.FTS5Search(app, dbmodels.CONTENTS_TABLE, queries...)
+			if err != nil {
+				return nil, err
+			} else if len(hits) == 0 {
+				return EmptyResultBeitraege(), nil
+			}
 
-		hits, err := dbmodels.FTS5Search(app, dbmodels.CONTENTS_TABLE, queries...)
-		if err != nil {
-			return nil, err
-		} else if len(hits) == 0 {
+			ids := make([]any, 0, len(hits))
+			for _, hit := range hits {
+				ids = append(ids, hit.ID)
+			}
+
+			loaded, err := dbmodels.Contents_IDs(app, ids)
+			if err != nil {
+				return nil, err
+			}
+			cs = loaded
+		} else if params.TypeString != "" {
+			loaded := []*dbmodels.Content{}
+			if err := app.RecordQuery(dbmodels.CONTENTS_TABLE).
+				Where(dbx.NewExp(
+					dbmodels.EDITSTATE_FIELD+" != {:todo} AND (json_valid("+dbmodels.MUSENALM_INHALTE_TYPE_FIELD+") = 1 AND EXISTS (SELECT 1 FROM json_each("+dbmodels.MUSENALM_INHALTE_TYPE_FIELD+") WHERE value = {:type}) OR "+dbmodels.MUSENALM_INHALTE_TYPE_FIELD+" = {:type})",
+					dbx.Params{"todo": "ToDo", "type": params.TypeString},
+				)).
+				All(&loaded); err != nil {
+				return nil, err
+			}
+			cs = loaded
+		} else {
 			return EmptyResultBeitraege(), nil
 		}
 
-		ids := []any{}
-		for _, hit := range hits {
-			ids = append(ids, hit.ID)
+		cs = filterPublicContents(cs)
+		if params.TypeString != "" {
+			filtered := make([]*dbmodels.Content, 0, len(cs))
+			for _, c := range cs {
+				if slices.Contains(c.MusenalmType(), params.TypeString) {
+					filtered = append(filtered, c)
+				}
+			}
+			cs = filtered
 		}
-
-		cs, err := dbmodels.Contents_IDs(app, ids)
-		if err != nil {
-			return nil, err
+		if filters.Type != "" {
+			filtered := make([]*dbmodels.Content, 0, len(cs))
+			for _, c := range cs {
+				if slices.Contains(c.MusenalmType(), filters.Type) {
+					filtered = append(filtered, c)
+				}
+			}
+			cs = filtered
 		}
-
 		if filters.OnlyScans {
-			scans := []*dbmodels.Content{}
+			scans := make([]*dbmodels.Content, 0, len(cs))
 			for _, c := range cs {
 				if len(c.Scans()) > 0 {
 					scans = append(scans, c)
@@ -172,22 +208,19 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 			cs = scans
 		}
 
-		cs = filterPublicContents(cs)
-		contents = append(contents, cs...)
+		contents = cs
 	}
 
-	resultids := []any{}
-	uniqueresultentryids := map[string]bool{}
-	types := make(map[string]bool)
+	if len(contents) == 0 {
+		return EmptyResultBeitraege(), nil
+	}
+
+	uniqueresultentryids := make(map[string]bool, len(contents))
 	for _, content := range contents {
-		resultids = append(resultids, content.Id)
 		uniqueresultentryids[content.Entry()] = true
-		for _, typ := range content.MusenalmType() {
-			types[typ] = true
-		}
 	}
 
-	resultentryids := []any{}
+	resultentryids := make([]any, 0, len(uniqueresultentryids))
 	for entryid := range uniqueresultentryids {
 		resultentryids = append(resultentryids, entryid)
 	}
@@ -197,10 +230,36 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 		return nil, err
 	}
 
-	if params.Sort == "year" {
-		dbmodels.Sort_Entries_Year_Title(entries)
-	} else {
-		dbmodels.Sort_Entries_Title_Year(entries)
+	filteredEntries := entries[:0]
+	for _, e := range entries {
+		if e.EditState() != "ToDo" {
+			if filters.Year != "" && strconv.Itoa(e.Year()) != filters.Year {
+				continue
+			}
+			filteredEntries = append(filteredEntries, e)
+		}
+	}
+	entries = filterEntriesByPublicPreferredSeries(app, filteredEntries)
+	if len(entries) == 0 {
+		return EmptyResultBeitraege(), nil
+	}
+
+	validEntryIDs := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		validEntryIDs[e.Id] = struct{}{}
+	}
+
+	visibleContents := make([]*dbmodels.Content, 0, len(contents))
+	resultids := make([]any, 0, len(contents))
+	for _, c := range contents {
+		if _, ok := validEntryIDs[c.Entry()]; ok {
+			visibleContents = append(visibleContents, c)
+			resultids = append(resultids, c.Id)
+		}
+	}
+	contents = visibleContents
+	if len(contents) == 0 {
+		return EmptyResultBeitraege(), nil
 	}
 
 	arels, err := dbmodels.RContentsAgents_Contents(app, resultids)
@@ -213,7 +272,7 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 		uniqueaids[a.Agent()] = true
 	}
 
-	aids := []any{}
+	aids := make([]any, 0, len(uniqueaids))
 	for aid := range uniqueaids {
 		aids = append(aids, aid)
 	}
@@ -223,62 +282,101 @@ func NewSearchBeitraege(app core.App, params SearchParameters, filters Beitraege
 		return nil, err
 	}
 
-	publicAgentIDs := make(map[string]struct{}, len(agents))
+	publicAgentsByID := make(map[string]*dbmodels.Agent, len(agents))
 	for _, a := range agents {
-		publicAgentIDs[a.Id] = struct{}{}
+		publicAgentsByID[a.Id] = a
 	}
 	filteredArels := arels[:0]
 	for _, r := range arels {
-		if _, ok := publicAgentIDs[r.Agent()]; ok {
+		if _, ok := publicAgentsByID[r.Agent()]; ok {
 			filteredArels = append(filteredArels, r)
 		}
 	}
 	arels = filteredArels
 
-	contentsmap := make(map[string][]*dbmodels.Content)
-	for _, c := range contents {
-		contentsmap[c.Entry()] = append(contentsmap[c.Entry()], c)
-	}
-
-	for _, c := range contentsmap {
-		dbmodels.Sort_Contents_Numbering(c)
-	}
-
-	contentsagents := make(map[string][]*dbmodels.RContentsAgents)
+	contentsagents := make(map[string][]*dbmodels.RContentsAgents, len(contents))
 	for _, a := range arels {
 		contentsagents[a.Content()] = append(contentsagents[a.Content()], a)
 	}
 
-	filteredEntries := entries[:0]
-	for _, e := range entries {
-		if len(contentsmap[e.Id]) > 0 && e.EditState() != "ToDo" {
-			filteredEntries = append(filteredEntries, e)
+	// Exact agent filter (matches public agent name or ID rather than FTS5 substring).
+	if filters.Agent != "" {
+		matchedContents := make([]*dbmodels.Content, 0, len(contents))
+		matchedAgentIDs := make(map[string]struct{})
+		for _, c := range contents {
+			matched := false
+			for _, rel := range contentsagents[c.Id] {
+				if ag := publicAgentsByID[rel.Agent()]; ag != nil && (ag.Name() == filters.Agent || ag.Id == filters.Agent) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				matchedContents = append(matchedContents, c)
+				for _, rel := range contentsagents[c.Id] {
+					matchedAgentIDs[rel.Agent()] = struct{}{}
+				}
+			} else {
+				delete(contentsagents, c.Id)
+			}
+		}
+		contents = matchedContents
+		if len(contents) == 0 {
+			return EmptyResultBeitraege(), nil
+		}
+		prunedAgents := make([]*dbmodels.Agent, 0, len(matchedAgentIDs))
+		for _, a := range agents {
+			if _, ok := matchedAgentIDs[a.Id]; ok {
+				prunedAgents = append(prunedAgents, a)
+			}
+		}
+		agents = prunedAgents
+	}
+
+	contentsmap := make(map[string][]*dbmodels.Content)
+	types := make(map[string]bool)
+	for _, c := range contents {
+		contentsmap[c.Entry()] = append(contentsmap[c.Entry()], c)
+		for _, typ := range c.MusenalmType() {
+			types[typ] = true
 		}
 	}
-	entries = filteredEntries
-	entries = filterEntriesByPublicPreferredSeries(app, entries)
+	for _, c := range contentsmap {
+		dbmodels.Sort_Contents_Numbering(c)
+	}
 
-	entriesmap := make(map[string]*dbmodels.Entry)
+	finalEntries := make([]*dbmodels.Entry, 0, len(contentsmap))
+	for _, e := range entries {
+		if len(contentsmap[e.Id]) > 0 {
+			finalEntries = append(finalEntries, e)
+		}
+	}
+	entries = finalEntries
+
+	if params.Sort == "year" {
+		dbmodels.Sort_Entries_Year_Title(entries)
+	} else {
+		dbmodels.Sort_Entries_Title_Year(entries)
+	}
+
+	entriesmap := make(map[string]*dbmodels.Entry, len(entries))
 	years := make(map[int]bool)
+	hits := make([]string, 0, len(entries))
 	for _, e := range entries {
 		entriesmap[e.Id] = e
 		years[e.Year()] = true
-	}
-
-	hits := []string{}
-	for _, e := range entries {
 		hits = append(hits, e.Id)
 	}
 
 	pages := PagesMap(hits, contentsmap, DEFAULT_PAGESIZE)
-	if params.Page < 1 || params.Page > len(pages) {
-		params.Page = 1
-	}
-
-	if params.Page == len(pages) {
-		hits = hits[pages[params.Page-1]:]
-	} else {
+	pageCount := len(pages) - 1
+	if pageCount > 0 {
+		if params.Page < 1 || params.Page > pageCount {
+			params.Page = 1
+		}
 		hits = hits[pages[params.Page-1]:pages[params.Page]]
+	} else {
+		hits = []string{}
 	}
 
 	tL := slices.Collect(maps.Keys(types))
@@ -320,52 +418,50 @@ func (p *SearchResultBeitraege) PagesCount() int {
 
 func PagesMapCounts(hits []string, counts map[string]int, pagesize int) []int {
 	ret := []int{0}
+	if len(hits) == 0 || pagesize <= 0 {
+		return ret
+	}
 	m := 0
 	for i, hit := range hits {
-		m += counts[hit]
-		if m >= pagesize {
+		c := counts[hit]
+		if m > 0 && m+c > pagesize {
 			ret = append(ret, i)
-			m = 0
+			m = c
+		} else {
+			m += c
 		}
 	}
-	if m > 0 {
-		ret = append(ret, len(hits))
-	}
+	ret = append(ret, len(hits))
 	return ret
 }
 
 func PagesMap[T any](hits []string, hitmap map[string][]*T, pagesize int) []int {
 	ret := []int{0}
+	if len(hits) == 0 || pagesize <= 0 {
+		return ret
+	}
 	m := 0
 	for i, hit := range hits {
-		m += len(hitmap[hit])
-		if m >= pagesize {
+		c := len(hitmap[hit])
+		if m > 0 && m+c > pagesize {
 			ret = append(ret, i)
-			m = 0
+			m = c
+		} else {
+			m += c
 		}
 	}
-
-	if m > 0 {
-		ret = append(ret, len(hits))
-	}
-
+	ret = append(ret, len(hits))
 	return ret
 }
 
 func PagesArray[T any](hits []T, pagesize int) []int {
 	ret := []int{0}
-	m := 0
-	for i := range hits {
-		m++
-		if m >= pagesize {
-			ret = append(ret, i)
-			m = 0
-		}
+	if len(hits) == 0 || pagesize <= 0 {
+		return ret
 	}
-
-	if m > 0 {
-		ret = append(ret, len(hits))
+	for start := pagesize; start < len(hits); start += pagesize {
+		ret = append(ret, start)
 	}
-
+	ret = append(ret, len(hits))
 	return ret
 }

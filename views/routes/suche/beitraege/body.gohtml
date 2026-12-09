@@ -165,7 +165,7 @@
 						type="search"
 						name="entrystring"
 						id="entrystring"
-						value="{{ $model.parameters.PlacesString }}" />
+						value="{{ $model.parameters.EntryString }}" />
 					<label for="yearstring">Jahr</label>
 					<input
 						type="search"
@@ -253,7 +253,7 @@
 	// INFO: we wait a little bit before marking, to settle everything
 		setTimeout(() => {
 			mark_instance.mark('{{ $model.parameters.AllSearchTermsBeitraege }}', {
-				"seperateWordSearch": true,
+				"separateWordSearch": true,
 			});
 		}, 200);
 	</script>

@@ -54,7 +54,10 @@ func (p *SuchePage) Setup(router *router.Router[*core.RequestEvent], ia pagemode
 			return engine.Response404(e, err, nil)
 		}
 
-		allparas, _ := NewSearchParameters(e, *paras)
+		allparas, err := NewSearchParameters(e, *paras)
+		if err != nil {
+			return engine.Response404(e, err, nil)
+		}
 
 		if allparas.IsBaendeSearch() {
 			return p.SearchBaendeRequest(musenalmApp, engine, e, *allparas)

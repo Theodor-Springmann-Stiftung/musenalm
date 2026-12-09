@@ -124,6 +124,27 @@ func RebuildFTS(app core.App) error {
 	return rebuildFTSWithContext(app, true, context.Background())
 }
 
+// RebuildFTSFromScratchSync drops, recreates, and repopulates all FTS5 tables
+// synchronously on the provided app (safe to call inside a PocketBase migration
+// transaction without spawning goroutines or touching settings).
+func RebuildFTSFromScratchSync(app core.App) error {
+	run := func(txApp core.App) error {
+		if err := dbmodels.DropFTS5Tables(txApp); err != nil {
+			return err
+		}
+		if err := dbmodels.CreateFTS5Tables(txApp); err != nil {
+			return err
+		}
+		_, _, err := populateFTSTables(txApp, context.Background(), false)
+		return err
+	}
+
+	if app.IsTransactional() {
+		return run(app)
+	}
+	return app.RunInTransaction(run)
+}
+
 func rebuildFTSFromScratchWithContext(app core.App, ctx context.Context) error {
 	setFTS5RebuildState(app, "running", "Neuaufbau wird vorbereitet...", 0, 0, "")
 	if err := checkFTS5Canceled(app, ctx, 0, 0); err != nil {
@@ -170,265 +191,9 @@ func rebuildFTSWithContext(app core.App, clearExisting bool, ctx context.Context
 		fts5StatusMu.Unlock()
 	}()
 	txErr := app.RunInTransaction(func(txApp core.App) error {
-		fail := func(err error, done, total int) error {
-			setFTS5RebuildState(txApp, "error", "Neuaufbau fehlgeschlagen.", done, total, err.Error())
-			return err
-		}
-
-		places := []*dbmodels.Place{}
-		if err := txApp.RecordQuery(dbmodels.PLACES_TABLE).All(&places); err != nil {
-			return fail(err, 0, 0)
-		}
-		agents := []*dbmodels.Agent{}
-		if err := txApp.RecordQuery(dbmodels.AGENTS_TABLE).All(&agents); err != nil {
-			return fail(err, 0, 0)
-		}
-		series := []*dbmodels.Series{}
-		if err := txApp.RecordQuery(dbmodels.SERIES_TABLE).All(&series); err != nil {
-			return fail(err, 0, 0)
-		}
-		items := []*dbmodels.Item{}
-		if err := txApp.RecordQuery(dbmodels.ITEMS_TABLE).All(&items); err != nil {
-			return fail(err, 0, 0)
-		}
-		entries := []*dbmodels.Entry{}
-		if err := txApp.RecordQuery(dbmodels.ENTRIES_TABLE).All(&entries); err != nil {
-			return fail(err, 0, 0)
-		}
-		contents := []*dbmodels.Content{}
-		if err := txApp.RecordQuery(dbmodels.CONTENTS_TABLE).All(&contents); err != nil {
-			return fail(err, 0, 0)
-		}
-
-		entriesSeries := []*dbmodels.REntriesSeries{}
-		if err := txApp.RecordQuery(dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.SERIES_TABLE)).All(&entriesSeries); err != nil {
-			return fail(err, 0, 0)
-		}
-		entriesAgents := []*dbmodels.REntriesAgents{}
-		if err := txApp.RecordQuery(dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.AGENTS_TABLE)).All(&entriesAgents); err != nil {
-			return fail(err, 0, 0)
-		}
-		contentsAgents := []*dbmodels.RContentsAgents{}
-		if err := txApp.RecordQuery(dbmodels.RelationTableName(dbmodels.CONTENTS_TABLE, dbmodels.AGENTS_TABLE)).All(&contentsAgents); err != nil {
-			return fail(err, 0, 0)
-		}
-
-		total = len(places) + len(agents) + len(series) + len(items) + len(entries) + len(contents)
-		done = 0
-		setFTS5RebuildState(txApp, "running", "FTS5-Neuaufbau läuft.", done, total, "")
-		if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-			return err
-		}
-		app.Logger().Info("FTS5 rebuild data loaded", "places", len(places), "agents", len(agents), "series", len(series), "items", len(items), "entries", len(entries), "contents", len(contents))
-
-		placesById := map[string]*dbmodels.Place{}
-		for _, place := range places {
-			placesById[place.Id] = place
-		}
-		agentsById := map[string]*dbmodels.Agent{}
-		for _, agent := range agents {
-			agentsById[agent.Id] = agent
-		}
-		seriesById := map[string]*dbmodels.Series{}
-		for _, s := range series {
-			seriesById[s.Id] = s
-		}
-		entriesById := map[string]*dbmodels.Entry{}
-		for _, entry := range entries {
-			entriesById[entry.Id] = entry
-		}
-
-		entriesSeriesMap := map[string][]*dbmodels.Series{}
-		for _, entry := range entries {
-			if sid := entry.Series(); sid != "" {
-				if s := seriesById[sid]; s != nil {
-					entriesSeriesMap[entry.Id] = append(entriesSeriesMap[entry.Id], s)
-				}
-			}
-		}
-		for _, rel := range entriesSeries {
-			if series := seriesById[rel.Series()]; series != nil {
-				entriesSeriesMap[rel.Entry()] = append(entriesSeriesMap[rel.Entry()], series)
-			}
-		}
-		entriesAgentsMap := map[string][]*dbmodels.Agent{}
-		for _, rel := range entriesAgents {
-			if agent := agentsById[rel.Agent()]; agent != nil {
-				entriesAgentsMap[rel.Entry()] = append(entriesAgentsMap[rel.Entry()], agent)
-			}
-		}
-		contentsAgentsMap := map[string][]*dbmodels.Agent{}
-		for _, rel := range contentsAgents {
-			if agent := agentsById[rel.Agent()]; agent != nil {
-				contentsAgentsMap[rel.Content()] = append(contentsAgentsMap[rel.Content()], agent)
-			}
-		}
-
-		builder := txApp.DB()
-		batchSizeFor := func(fieldCount int) int {
-			const maxParams = 900
-			size := maxParams / (fieldCount + 1)
-			if size < 1 {
-				size = 1
-			}
-			return size
-		}
-
-		app.Logger().Info("FTS5 rebuild insert places", "count", len(places))
-		placeBatchSize := batchSizeFor(len(dbmodels.PLACES_FTS5_FIELDS))
-		placeRows := make([]dbmodels.FTS5Row, 0, placeBatchSize)
-		for _, place := range places {
-			if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-				return err
-			}
-			placeRows = append(placeRows, dbmodels.FTS5Row{Id: place.Id, Values: dbmodels.FTS5ValuesPlace(place)})
-			done++
-			maybeUpdateFTS5Progress(app, ctx, done, total)
-			if len(placeRows) >= placeBatchSize {
-				if err := dbmodels.InsertFTS5Batch(builder, dbmodels.PLACES_TABLE, dbmodels.PLACES_FTS5_FIELDS, placeRows); err != nil {
-					return fail(err, done, total)
-				}
-				placeRows = placeRows[:0]
-			}
-		}
-		if len(placeRows) > 0 {
-			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.PLACES_TABLE, dbmodels.PLACES_FTS5_FIELDS, placeRows); err != nil {
-				return fail(err, done, total)
-			}
-		}
-
-		app.Logger().Info("FTS5 rebuild insert agents", "count", len(agents))
-		agentBatchSize := batchSizeFor(len(dbmodels.AGENTS_FTS5_FIELDS))
-		agentRows := make([]dbmodels.FTS5Row, 0, agentBatchSize)
-		for _, agent := range agents {
-			if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-				return err
-			}
-			agentRows = append(agentRows, dbmodels.FTS5Row{Id: agent.Id, Values: dbmodels.FTS5ValuesAgent(agent)})
-			done++
-			maybeUpdateFTS5Progress(app, ctx, done, total)
-			if len(agentRows) >= agentBatchSize {
-				if err := dbmodels.InsertFTS5Batch(builder, dbmodels.AGENTS_TABLE, dbmodels.AGENTS_FTS5_FIELDS, agentRows); err != nil {
-					return fail(err, done, total)
-				}
-				agentRows = agentRows[:0]
-			}
-		}
-		if len(agentRows) > 0 {
-			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.AGENTS_TABLE, dbmodels.AGENTS_FTS5_FIELDS, agentRows); err != nil {
-				return fail(err, done, total)
-			}
-		}
-
-		app.Logger().Info("FTS5 rebuild insert series", "count", len(series))
-		seriesBatchSize := batchSizeFor(len(dbmodels.SERIES_FTS5_FIELDS))
-		seriesRows := make([]dbmodels.FTS5Row, 0, seriesBatchSize)
-		for _, s := range series {
-			if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-				return err
-			}
-			seriesRows = append(seriesRows, dbmodels.FTS5Row{Id: s.Id, Values: dbmodels.FTS5ValuesSeries(s)})
-			done++
-			maybeUpdateFTS5Progress(app, ctx, done, total)
-			if len(seriesRows) >= seriesBatchSize {
-				if err := dbmodels.InsertFTS5Batch(builder, dbmodels.SERIES_TABLE, dbmodels.SERIES_FTS5_FIELDS, seriesRows); err != nil {
-					return fail(err, done, total)
-				}
-				seriesRows = seriesRows[:0]
-			}
-		}
-		if len(seriesRows) > 0 {
-			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.SERIES_TABLE, dbmodels.SERIES_FTS5_FIELDS, seriesRows); err != nil {
-				return fail(err, done, total)
-			}
-		}
-
-		app.Logger().Info("FTS5 rebuild insert items", "count", len(items))
-		itemBatchSize := batchSizeFor(len(dbmodels.ITEMS_FTS5_FIELDS))
-		itemRows := make([]dbmodels.FTS5Row, 0, itemBatchSize)
-		for _, item := range items {
-			if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-				return err
-			}
-			itemRows = append(itemRows, dbmodels.FTS5Row{Id: item.Id, Values: dbmodels.FTS5ValuesItem(item)})
-			done++
-			maybeUpdateFTS5Progress(app, ctx, done, total)
-			if len(itemRows) >= itemBatchSize {
-				if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ITEMS_TABLE, dbmodels.ITEMS_FTS5_FIELDS, itemRows); err != nil {
-					return fail(err, done, total)
-				}
-				itemRows = itemRows[:0]
-			}
-		}
-		if len(itemRows) > 0 {
-			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ITEMS_TABLE, dbmodels.ITEMS_FTS5_FIELDS, itemRows); err != nil {
-				return fail(err, done, total)
-			}
-		}
-
-		app.Logger().Info("FTS5 rebuild insert entries", "count", len(entries))
-		entryBatchSize := batchSizeFor(len(dbmodels.ENTRIES_FTS5_FIELDS))
-		entryRows := make([]dbmodels.FTS5Row, 0, entryBatchSize)
-		for _, entry := range entries {
-			if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-				return err
-			}
-			entryPlaces := []*dbmodels.Place{}
-			for _, placeId := range entry.Places() {
-				if place := placesById[placeId]; place != nil {
-					entryPlaces = append(entryPlaces, place)
-				}
-			}
-			entryAgents := entriesAgentsMap[entry.Id]
-			entrySeries := entriesSeriesMap[entry.Id]
-			entryRows = append(entryRows, dbmodels.FTS5Row{
-				Id:     entry.Id,
-				Values: dbmodels.FTS5ValuesEntry(entry, entryPlaces, entryAgents, entrySeries),
-			})
-			done++
-			maybeUpdateFTS5Progress(app, ctx, done, total)
-			if len(entryRows) >= entryBatchSize {
-				if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ENTRIES_TABLE, dbmodels.ENTRIES_FTS5_FIELDS, entryRows); err != nil {
-					return fail(err, done, total)
-				}
-				entryRows = entryRows[:0]
-			}
-		}
-		if len(entryRows) > 0 {
-			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ENTRIES_TABLE, dbmodels.ENTRIES_FTS5_FIELDS, entryRows); err != nil {
-				return fail(err, done, total)
-			}
-		}
-
-		app.Logger().Info("FTS5 rebuild insert contents", "count", len(contents))
-		contentBatchSize := batchSizeFor(len(dbmodels.CONTENTS_FTS5_FIELDS))
-		contentRows := make([]dbmodels.FTS5Row, 0, contentBatchSize)
-		for _, content := range contents {
-			if err := checkFTS5Canceled(app, ctx, done, total); err != nil {
-				return err
-			}
-			entry := entriesById[content.Entry()]
-			contentAgents := contentsAgentsMap[content.Id]
-			contentRows = append(contentRows, dbmodels.FTS5Row{
-				Id:     content.Id,
-				Values: dbmodels.FTS5ValuesContent(content, entry, contentAgents),
-			})
-			done++
-			maybeUpdateFTS5Progress(app, ctx, done, total)
-			if len(contentRows) >= contentBatchSize {
-				if err := dbmodels.InsertFTS5Batch(builder, dbmodels.CONTENTS_TABLE, dbmodels.CONTENTS_FTS5_FIELDS, contentRows); err != nil {
-					return fail(err, done, total)
-				}
-				contentRows = contentRows[:0]
-			}
-		}
-		if len(contentRows) > 0 {
-			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.CONTENTS_TABLE, dbmodels.CONTENTS_FTS5_FIELDS, contentRows); err != nil {
-				return fail(err, done, total)
-			}
-		}
-
-		return nil
+		var err error
+		done, total, err = populateFTSTables(txApp, ctx, true)
+		return err
 	})
 
 	// The defer above resets fts5SuppressSettings on function return, but the
@@ -445,6 +210,277 @@ func rebuildFTSWithContext(app core.App, clearExisting bool, ctx context.Context
 	app.Logger().Info("FTS5 rebuild transaction complete")
 	setFTS5RebuildState(app, "complete", "FTS5-Neuaufbau abgeschlossen.", done, total, "")
 	return nil
+}
+
+func populateFTSTables(txApp core.App, ctx context.Context, trackState bool) (done int, total int, err error) {
+	fail := func(err error, done, total int) (int, int, error) {
+		if trackState {
+			setFTS5RebuildState(txApp, "error", "Neuaufbau fehlgeschlagen.", done, total, err.Error())
+		}
+		return done, total, err
+	}
+
+	places := []*dbmodels.Place{}
+	if err := txApp.RecordQuery(dbmodels.PLACES_TABLE).All(&places); err != nil {
+		return fail(err, 0, 0)
+	}
+	agents := []*dbmodels.Agent{}
+	if err := txApp.RecordQuery(dbmodels.AGENTS_TABLE).All(&agents); err != nil {
+		return fail(err, 0, 0)
+	}
+	series := []*dbmodels.Series{}
+	if err := txApp.RecordQuery(dbmodels.SERIES_TABLE).All(&series); err != nil {
+		return fail(err, 0, 0)
+	}
+	items := []*dbmodels.Item{}
+	if err := txApp.RecordQuery(dbmodels.ITEMS_TABLE).All(&items); err != nil {
+		return fail(err, 0, 0)
+	}
+	entries := []*dbmodels.Entry{}
+	if err := txApp.RecordQuery(dbmodels.ENTRIES_TABLE).All(&entries); err != nil {
+		return fail(err, 0, 0)
+	}
+	contents := []*dbmodels.Content{}
+	if err := txApp.RecordQuery(dbmodels.CONTENTS_TABLE).All(&contents); err != nil {
+		return fail(err, 0, 0)
+	}
+
+	entriesSeries := []*dbmodels.REntriesSeries{}
+	if err := txApp.RecordQuery(dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.SERIES_TABLE)).All(&entriesSeries); err != nil {
+		return fail(err, 0, 0)
+	}
+	entriesAgents := []*dbmodels.REntriesAgents{}
+	if err := txApp.RecordQuery(dbmodels.RelationTableName(dbmodels.ENTRIES_TABLE, dbmodels.AGENTS_TABLE)).All(&entriesAgents); err != nil {
+		return fail(err, 0, 0)
+	}
+	contentsAgents := []*dbmodels.RContentsAgents{}
+	if err := txApp.RecordQuery(dbmodels.RelationTableName(dbmodels.CONTENTS_TABLE, dbmodels.AGENTS_TABLE)).All(&contentsAgents); err != nil {
+		return fail(err, 0, 0)
+	}
+
+	total = len(places) + len(agents) + len(series) + len(items) + len(entries) + len(contents)
+	done = 0
+	if trackState {
+		setFTS5RebuildState(txApp, "running", "FTS5-Neuaufbau läuft.", done, total, "")
+		if err := checkFTS5Canceled(txApp, ctx, done, total); err != nil {
+			return done, total, err
+		}
+	}
+	txApp.Logger().Info("FTS5 rebuild data loaded", "places", len(places), "agents", len(agents), "series", len(series), "items", len(items), "entries", len(entries), "contents", len(contents))
+
+	placesById := map[string]*dbmodels.Place{}
+	for _, place := range places {
+		placesById[place.Id] = place
+	}
+	agentsById := map[string]*dbmodels.Agent{}
+	for _, agent := range agents {
+		agentsById[agent.Id] = agent
+	}
+	seriesById := map[string]*dbmodels.Series{}
+	for _, s := range series {
+		seriesById[s.Id] = s
+	}
+	entriesById := map[string]*dbmodels.Entry{}
+	for _, entry := range entries {
+		entriesById[entry.Id] = entry
+	}
+
+	entriesSeriesMap := map[string][]*dbmodels.Series{}
+	for _, entry := range entries {
+		if sid := entry.Series(); sid != "" {
+			if s := seriesById[sid]; s != nil {
+				entriesSeriesMap[entry.Id] = append(entriesSeriesMap[entry.Id], s)
+			}
+		}
+	}
+	for _, rel := range entriesSeries {
+		if s := seriesById[rel.Series()]; s != nil {
+			entriesSeriesMap[rel.Entry()] = append(entriesSeriesMap[rel.Entry()], s)
+		}
+	}
+	entriesAgentsMap := map[string][]*dbmodels.Agent{}
+	for _, rel := range entriesAgents {
+		if agent := agentsById[rel.Agent()]; agent != nil {
+			entriesAgentsMap[rel.Entry()] = append(entriesAgentsMap[rel.Entry()], agent)
+		}
+	}
+	contentsAgentsMap := map[string][]*dbmodels.Agent{}
+	for _, rel := range contentsAgents {
+		if agent := agentsById[rel.Agent()]; agent != nil {
+			contentsAgentsMap[rel.Content()] = append(contentsAgentsMap[rel.Content()], agent)
+		}
+	}
+
+	builder := txApp.DB()
+	batchSizeFor := func(fieldCount int) int {
+		const maxParams = 900
+		size := maxParams / (fieldCount + 1)
+		if size < 1 {
+			size = 1
+		}
+		return size
+	}
+
+	onProgress := func() error {
+		if !trackState {
+			return nil
+		}
+		if err := checkFTS5Canceled(txApp, ctx, done, total); err != nil {
+			return err
+		}
+		maybeUpdateFTS5Progress(txApp, ctx, done, total)
+		return nil
+	}
+
+	txApp.Logger().Info("FTS5 rebuild insert places", "count", len(places))
+	placeBatchSize := batchSizeFor(len(dbmodels.PLACES_FTS5_FIELDS))
+	placeRows := make([]dbmodels.FTS5Row, 0, placeBatchSize)
+	for _, place := range places {
+		placeRows = append(placeRows, dbmodels.FTS5Row{Id: place.Id, Values: dbmodels.FTS5ValuesPlace(place)})
+		done++
+		if err := onProgress(); err != nil {
+			return done, total, err
+		}
+		if len(placeRows) >= placeBatchSize {
+			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.PLACES_TABLE, dbmodels.PLACES_FTS5_FIELDS, placeRows); err != nil {
+				return fail(err, done, total)
+			}
+			placeRows = placeRows[:0]
+		}
+	}
+	if len(placeRows) > 0 {
+		if err := dbmodels.InsertFTS5Batch(builder, dbmodels.PLACES_TABLE, dbmodels.PLACES_FTS5_FIELDS, placeRows); err != nil {
+			return fail(err, done, total)
+		}
+	}
+
+	txApp.Logger().Info("FTS5 rebuild insert agents", "count", len(agents))
+	agentBatchSize := batchSizeFor(len(dbmodels.AGENTS_FTS5_FIELDS))
+	agentRows := make([]dbmodels.FTS5Row, 0, agentBatchSize)
+	for _, agent := range agents {
+		agentRows = append(agentRows, dbmodels.FTS5Row{Id: agent.Id, Values: dbmodels.FTS5ValuesAgent(agent)})
+		done++
+		if err := onProgress(); err != nil {
+			return done, total, err
+		}
+		if len(agentRows) >= agentBatchSize {
+			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.AGENTS_TABLE, dbmodels.AGENTS_FTS5_FIELDS, agentRows); err != nil {
+				return fail(err, done, total)
+			}
+			agentRows = agentRows[:0]
+		}
+	}
+	if len(agentRows) > 0 {
+		if err := dbmodels.InsertFTS5Batch(builder, dbmodels.AGENTS_TABLE, dbmodels.AGENTS_FTS5_FIELDS, agentRows); err != nil {
+			return fail(err, done, total)
+		}
+	}
+
+	txApp.Logger().Info("FTS5 rebuild insert series", "count", len(series))
+	seriesBatchSize := batchSizeFor(len(dbmodels.SERIES_FTS5_FIELDS))
+	seriesRows := make([]dbmodels.FTS5Row, 0, seriesBatchSize)
+	for _, s := range series {
+		seriesRows = append(seriesRows, dbmodels.FTS5Row{Id: s.Id, Values: dbmodels.FTS5ValuesSeries(s)})
+		done++
+		if err := onProgress(); err != nil {
+			return done, total, err
+		}
+		if len(seriesRows) >= seriesBatchSize {
+			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.SERIES_TABLE, dbmodels.SERIES_FTS5_FIELDS, seriesRows); err != nil {
+				return fail(err, done, total)
+			}
+			seriesRows = seriesRows[:0]
+		}
+	}
+	if len(seriesRows) > 0 {
+		if err := dbmodels.InsertFTS5Batch(builder, dbmodels.SERIES_TABLE, dbmodels.SERIES_FTS5_FIELDS, seriesRows); err != nil {
+			return fail(err, done, total)
+		}
+	}
+
+	txApp.Logger().Info("FTS5 rebuild insert items", "count", len(items))
+	itemBatchSize := batchSizeFor(len(dbmodels.ITEMS_FTS5_FIELDS))
+	itemRows := make([]dbmodels.FTS5Row, 0, itemBatchSize)
+	for _, item := range items {
+		itemRows = append(itemRows, dbmodels.FTS5Row{Id: item.Id, Values: dbmodels.FTS5ValuesItem(item)})
+		done++
+		if err := onProgress(); err != nil {
+			return done, total, err
+		}
+		if len(itemRows) >= itemBatchSize {
+			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ITEMS_TABLE, dbmodels.ITEMS_FTS5_FIELDS, itemRows); err != nil {
+				return fail(err, done, total)
+			}
+			itemRows = itemRows[:0]
+		}
+	}
+	if len(itemRows) > 0 {
+		if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ITEMS_TABLE, dbmodels.ITEMS_FTS5_FIELDS, itemRows); err != nil {
+			return fail(err, done, total)
+		}
+	}
+
+	txApp.Logger().Info("FTS5 rebuild insert entries", "count", len(entries))
+	entryBatchSize := batchSizeFor(len(dbmodels.ENTRIES_FTS5_FIELDS))
+	entryRows := make([]dbmodels.FTS5Row, 0, entryBatchSize)
+	for _, entry := range entries {
+		entryPlaces := []*dbmodels.Place{}
+		for _, placeId := range entry.Places() {
+			if place := placesById[placeId]; place != nil {
+				entryPlaces = append(entryPlaces, place)
+			}
+		}
+		entryAgents := entriesAgentsMap[entry.Id]
+		entrySeries := entriesSeriesMap[entry.Id]
+		entryRows = append(entryRows, dbmodels.FTS5Row{
+			Id:     entry.Id,
+			Values: dbmodels.FTS5ValuesEntry(entry, entryPlaces, entryAgents, entrySeries),
+		})
+		done++
+		if err := onProgress(); err != nil {
+			return done, total, err
+		}
+		if len(entryRows) >= entryBatchSize {
+			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ENTRIES_TABLE, dbmodels.ENTRIES_FTS5_FIELDS, entryRows); err != nil {
+				return fail(err, done, total)
+			}
+			entryRows = entryRows[:0]
+		}
+	}
+	if len(entryRows) > 0 {
+		if err := dbmodels.InsertFTS5Batch(builder, dbmodels.ENTRIES_TABLE, dbmodels.ENTRIES_FTS5_FIELDS, entryRows); err != nil {
+			return fail(err, done, total)
+		}
+	}
+
+	txApp.Logger().Info("FTS5 rebuild insert contents", "count", len(contents))
+	contentBatchSize := batchSizeFor(len(dbmodels.CONTENTS_FTS5_FIELDS))
+	contentRows := make([]dbmodels.FTS5Row, 0, contentBatchSize)
+	for _, content := range contents {
+		entry := entriesById[content.Entry()]
+		contentAgents := contentsAgentsMap[content.Id]
+		contentRows = append(contentRows, dbmodels.FTS5Row{
+			Id:     content.Id,
+			Values: dbmodels.FTS5ValuesContent(content, entry, contentAgents),
+		})
+		done++
+		if err := onProgress(); err != nil {
+			return done, total, err
+		}
+		if len(contentRows) >= contentBatchSize {
+			if err := dbmodels.InsertFTS5Batch(builder, dbmodels.CONTENTS_TABLE, dbmodels.CONTENTS_FTS5_FIELDS, contentRows); err != nil {
+				return fail(err, done, total)
+			}
+			contentRows = contentRows[:0]
+		}
+	}
+	if len(contentRows) > 0 {
+		if err := dbmodels.InsertFTS5Batch(builder, dbmodels.CONTENTS_TABLE, dbmodels.CONTENTS_FTS5_FIELDS, contentRows); err != nil {
+			return fail(err, done, total)
+		}
+	}
+
+	return done, total, nil
 }
 
 func maybeUpdateFTS5Progress(app core.App, ctx context.Context, done, total int) {

@@ -1,16 +1,18 @@
 package datatypes
 
 import (
+	"html"
 	"regexp"
 	"strings"
 	"unicode"
 )
 
 var html_regexp = regexp.MustCompile(`<[^>]+>`)
-var ws_regexp = regexp.MustCompile(`\s+`)
 
 func DeleteTags(s string) string {
-	return html_regexp.ReplaceAllString(s, "")
+	s = html_regexp.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	return NormalizeWhitespace(s)
 }
 
 func NormalizeString(s string) string {
@@ -41,5 +43,5 @@ func RemovePunctuation(s string) string {
 }
 
 func NormalizeWhitespace(s string) string {
-	return strings.TrimSpace(ws_regexp.ReplaceAllString(s, " "))
+	return strings.Join(strings.Fields(s), " ")
 }
