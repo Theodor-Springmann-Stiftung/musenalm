@@ -5,7 +5,7 @@ import (
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/xmlmodels"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const autoCreatedLegacyContentAgentAnnotation = "Automatisch beim Import aus AUTORREALNAME erzeugt; bitte prüfen."

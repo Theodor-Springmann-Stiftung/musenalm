@@ -3,8 +3,8 @@ package dbmodels
 import (
 	"log/slog"
 
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/types"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 var _ core.RecordProxy = (*Entry)(nil)

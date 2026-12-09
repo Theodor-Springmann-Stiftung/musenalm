@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // INFO: Here the URL must have a path value "uid" which is the user ID of the affected user.

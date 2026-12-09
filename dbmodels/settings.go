@@ -1,6 +1,6 @@
 package dbmodels
 
-import "github.com/pocketbase/pocketbase/core"
+import "ganigeorgiev.com/pocketbase/pocketbase/core"
 
 type Setting struct {
 	core.BaseRecordProxy

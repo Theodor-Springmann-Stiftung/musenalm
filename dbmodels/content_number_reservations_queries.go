@@ -3,8 +3,8 @@ package dbmodels
 import (
 	"database/sql"
 
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func ActiveContentNumberReservationForEntry(app core.App, entryID string) (*ContentNumberReservation, error) {

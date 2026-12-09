@@ -3,7 +3,7 @@ package controllers
 import (
 	"strings"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func cancelURLFromHeader(e *core.RequestEvent) string {

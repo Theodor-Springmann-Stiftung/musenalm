@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/helpers/imports"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func StartWeeklyFTS5Rebuild(app core.App) {

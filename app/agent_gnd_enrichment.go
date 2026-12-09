@@ -13,8 +13,8 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/helpers/datatypes"
 	gndprovider "github.com/Theodor-Springmann-Stiftung/musenalm/providers/gnd"
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"golang.org/x/text/unicode/norm"
 )
 

@@ -8,14 +8,14 @@ import (
 
 	maapp "github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/types"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func TestResetKeepAuthDataPreservesUsersAndSuperusers(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "pb_data")
 	musenalmApp := newResetKeepAuthTestApp(t, dataDir)
-	defer musenalmApp.PB.ResetBootstrapState()
+	defer musenalmApp.PB.ClearBootstrap()
 
 	user, err := dbmodels.CreateUser(musenalmApp.PB, "user@example.com", "password123", "User Name", "Editor")
 	if err != nil {

@@ -1,6 +1,6 @@
 package dbmodels
 
-import "github.com/pocketbase/pocketbase/tools/types"
+import "ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 
 var EDITORSTATE_VALUES = []string{"Unknown", "ToDo", "Seen", "Partially Edited", "Waiting", "Review", "Edited"}
 

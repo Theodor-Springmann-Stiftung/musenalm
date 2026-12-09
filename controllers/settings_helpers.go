@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/helpers/functions"
-	"github.com/pocketbase/pocketbase/tools/types"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func parseSettingString(value any) (string, bool) {

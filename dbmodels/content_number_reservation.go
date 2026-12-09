@@ -1,6 +1,6 @@
 package dbmodels
 
-import "github.com/pocketbase/pocketbase/core"
+import "ganigeorgiev.com/pocketbase/pocketbase/core"
 
 var _ core.RecordProxy = (*ContentNumberReservation)(nil)
 

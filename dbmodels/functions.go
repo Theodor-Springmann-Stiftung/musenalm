@@ -1,6 +1,6 @@
 package dbmodels
 
-import "github.com/pocketbase/pocketbase/core"
+import "ganigeorgiev.com/pocketbase/pocketbase/core"
 
 func Ids[T core.RecordProxy](records []T) []any {
 	ids := []any{}

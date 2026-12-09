@@ -5,7 +5,7 @@ import (
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/canonical"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func (app *App) HandleCanonicalEffects(pbApp core.App, effects canonical.MutationEffects) {

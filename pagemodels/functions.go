@@ -2,7 +2,7 @@ package pagemodels
 
 import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func BasePageCollection(pagename string) *core.Collection {

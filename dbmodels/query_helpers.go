@@ -3,8 +3,8 @@ package dbmodels
 import (
 	"reflect"
 
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // INFO: These functions are very abstract interfaces to the DB that help w querying

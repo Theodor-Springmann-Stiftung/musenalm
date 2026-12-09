@@ -3,7 +3,7 @@ package dbmodels
 import (
 	"log/slog"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 type Page struct {

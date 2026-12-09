@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func HasToken() func(*core.RequestEvent) error {

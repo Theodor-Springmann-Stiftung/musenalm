@@ -12,8 +12,8 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/pagemodels"
 	gndprovider "github.com/Theodor-Springmann-Stiftung/musenalm/providers/gnd"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 )
 
 func init() {

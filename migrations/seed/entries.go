@@ -10,8 +10,8 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/helpers/datatypes"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/xmlmodels"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/types"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 var legacySeriesYearSuffixRegexp = regexp.MustCompile(`(?i)(?:[\s,;:.()-]|\[)*(?:\[?\s*o\s*\.?\s*j\s*\.?\s*\]?|\[?\s*o\s*\.?\s*j\s*\.?\s*\]|\d{4})(?:[\s,;:.()\]-]*)$`)

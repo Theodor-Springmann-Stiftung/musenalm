@@ -1,6 +1,6 @@
 package pagemodels
 
-import "github.com/pocketbase/pocketbase/core"
+import "ganigeorgiev.com/pocketbase/pocketbase/core"
 
 type IPageCollection interface {
 	core.RecordProxy

@@ -3,7 +3,7 @@ package dbmodels
 import (
 	"testing"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func TestAgentGND(t *testing.T) {

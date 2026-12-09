@@ -76,7 +76,7 @@ func resetKeepAuthData(app *maapp.App) (*preservedAuthData, error) {
 		return nil, err
 	}
 
-	if err := app.PB.ResetBootstrapState(); err != nil {
+	if err := app.PB.ClearBootstrap(); err != nil {
 		return nil, fmt.Errorf("reset bootstrap state before data wipe: %w", err)
 	}
 

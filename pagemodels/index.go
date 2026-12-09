@@ -1,6 +1,6 @@
 package pagemodels
 
-import "github.com/pocketbase/pocketbase/core"
+import "ganigeorgiev.com/pocketbase/pocketbase/core"
 
 type IndexTexte struct {
 	core.BaseRecordProxy
