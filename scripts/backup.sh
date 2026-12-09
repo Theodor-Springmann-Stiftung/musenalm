@@ -51,10 +51,11 @@ docker run --rm \
   -v "\$REMOTE_TMP":/backup \
   alpine \
   sh -c "
+    apk add --no-cache tar >/dev/null &&
     cd /data/pb_data &&
     echo '  - storage size:' &&
     du -sh storage &&
-    tar -czvf /backup/\$ARCHIVE_NAME \
+    tar -czf /backup/\$ARCHIVE_NAME \
       -C /backup db \
       -C /data/pb_data storage
   "
