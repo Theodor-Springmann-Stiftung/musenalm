@@ -52,7 +52,7 @@
 			{{ end }}
 			{{ if $r.Annotation }}
 				<span>&ensp;&middot;&ensp;</span>
-				<span class="{{ if $marka }}reihen-text{{ end }} annotation-content">{{ Safe $r.Annotation }}</span>
+				<span class="{{ if $marka }}reihen-text{{ end }} annotation-content reihe-inline-annotation">{{ Safe $r.Annotation }}</span>
 			{{ end }}
 		</div>
 		{{ template "_reiherelations" (Arr $r $entryIDs false $request) }}

@@ -37,7 +37,10 @@ import {
 } from "./admin-runtime.js";
 import { FormLoad, TextareaAutoResize } from "./form-runtime.js";
 import { initStatusTooltips } from "./status-tooltips.js";
+import { InitTrixHtmlToggle } from "./trix-html-toggle.js";
 import { InitGlobalHtmxNotice, InitStickyActionBars, InitTimedMessages, showToast } from "./ui-runtime.js";
+
+InitTrixHtmlToggle();
 
 document.addEventListener("trix-file-accept", (event) => {
 	event.preventDefault();

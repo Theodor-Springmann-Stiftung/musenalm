@@ -84,6 +84,12 @@
 								<i class="ri-arrow-go-forward-line"></i>
 							</button>
 						</span>
+						<span class="trix-toolbar-group trix-toolbar-group-mode">
+							<button type="button" class="trix-toolbar-button trix-html-toggle-button" data-role="trix-html-toggle" aria-pressed="false" title="HTML-Quelltext bearbeiten">
+								<i class="ri-code-s-slash-line"></i>
+								<span>HTML</span>
+							</button>
+						</span>
 					</div>
 					<div class="trix-dialogs" data-trix-dialogs>
 						<div class="trix-dialog trix-dialog--link" data-trix-dialog="href" data-trix-dialog-attribute="href">
@@ -97,7 +103,7 @@
 						</div>
 					</div>
 				</trix-toolbar>
-				<textarea hidden data-role="description-input" autocomplete="off"></textarea>
+				<textarea hidden data-role="description-input" class="trix-html-source no-autoresize" data-no-autoresize="true" spellcheck="false" autocomplete="off"></textarea>
 				<trix-editor data-role="description-editor" class="rounded-md border border-slate-300 bg-white p-2"></trix-editor>
 			</div>
 			<div class="md:col-span-12 flex items-center justify-end">

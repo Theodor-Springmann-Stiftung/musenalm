@@ -1369,6 +1369,12 @@
 		@apply font-serif;
 	}
 
+	.reihe-inline-annotation > div:first-child,
+	.reihe-inline-annotation > p:first-child {
+		display: inline;
+		margin: 0;
+	}
+
 	/* Card view (baende details) should use sans annotations */
 	.baende-details-card .annotation-content {
 		@apply font-sans text-base;

@@ -90,6 +90,19 @@
 					<i class="ri-arrow-go-forward-line"></i>
 				</button>
 			</span>
+
+			<!-- Source mode toggle -->
+			<span class="trix-toolbar-group trix-toolbar-group-mode">
+				<button
+					type="button"
+					class="trix-toolbar-button trix-html-toggle-button"
+					data-role="trix-html-toggle"
+					aria-pressed="false"
+					title="HTML-Quelltext bearbeiten">
+					<i class="ri-code-s-slash-line"></i>
+					<span>HTML</span>
+				</button>
+			</span>
 		</div>
 
 		<!-- Link dialog (required for link functionality) -->
@@ -107,7 +120,7 @@
 		</div>
 	</trix-toolbar>
 
-	<textarea hidden id="{{ $fieldID }}" name="{{ $fieldID }}" autocomplete="off">{{- $annotation -}}</textarea>
+	<textarea hidden id="{{ $fieldID }}" name="{{ $fieldID }}" class="trix-html-source no-autoresize" data-no-autoresize="true" spellcheck="false" autocomplete="off">{{- $annotation -}}</textarea>
 	<trix-editor input="{{ $fieldID }}" toolbar="{{ $toolbarID }}"{{ if $editorClass }} class="{{ $editorClass }}"{{ end }}></trix-editor>
 	</div>
 
