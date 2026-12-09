@@ -415,6 +415,7 @@ var AGENT_RELATIONS = []string{
 	"Redakteur:in",
 	"Kartograf:in",
 	"Kupferstecher:in",
+	"Lithograph:in",
 	"Dargestellt",
 }
 

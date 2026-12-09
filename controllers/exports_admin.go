@@ -1,7 +1,9 @@
 package controllers
 
 import (
+	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"github.com/Theodor-Springmann-Stiftung/musenalm/middleware"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/pagemodels"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/templating"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
@@ -45,7 +48,7 @@ func (p *ExportsAdmin) Setup(router *router.Router[*core.RequestEvent], ia pagem
 	rg.GET("", p.pageHandler(engine, appInstance))
 	rg.GET(URL_EXPORTS_LIST, p.listHandler(engine, appInstance))
 	rg.POST(URL_EXPORTS_RUN, p.runHandler(appInstance))
-	rg.GET(URL_EXPORTS_DOWNLOAD+"{id}", p.downloadHandler(appInstance))
+	rg.GET(URL_EXPORTS_DOWNLOAD+"{id}", p.downloadHandler(appInstance)).Unbind(apis.DefaultGzipMiddlewareId)
 	rg.POST(URL_EXPORTS_DELETE+"{id}", p.deleteHandler(appInstance))
 	rg.POST(URL_EXPORTS_SETTINGS+"save/", handleSettingSave(appInstance, URL_EXPORTS_ADMIN))
 	rg.POST(URL_EXPORTS_SETTINGS+"delete/", handleSettingDelete(appInstance, URL_EXPORTS_ADMIN))
@@ -266,12 +269,36 @@ func (p *ExportsAdmin) downloadHandler(app core.App) HandleFunc {
 		filename = filepath.Base(filename)
 
 		path := filepath.Join(exportDir, filename)
-		if _, err := os.Stat(path); err != nil {
+		file, err := os.Open(path)
+		if err != nil {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "Exportdatei nicht gefunden."})
+		}
+		defer file.Close()
+
+		info, err := file.Stat()
+		if err != nil || info.IsDir() {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "Exportdatei nicht gefunden."})
 		}
 
-		e.Response.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-		return e.FileFS(os.DirFS(exportDir), filename)
+		// Clear PocketBase's default server WriteTimeout so large downloads aren't cut off mid-stream.
+		rc := http.NewResponseController(e.Response)
+		if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			app.Logger().Warn("Failed to clear write deadline for export download", "error", err, "export_id", record.Id)
+		}
+
+		headers := e.Response.Header()
+		if cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); cd != "" {
+			headers.Set("Content-Disposition", cd)
+		} else {
+			headers.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+		}
+		headers.Set("ETag", fmt.Sprintf("\"%s-%d-%d\"", record.Id, info.Size(), info.ModTime().UnixNano()))
+		headers.Set("Accept-Ranges", "bytes")
+		headers.Set("Cache-Control", "private, no-transform")
+		headers.Set("X-Accel-Buffering", "no")
+
+		http.ServeContent(e.Response, e.Request, filename, info.ModTime(), file)
+		return nil
 	}
 }
 
