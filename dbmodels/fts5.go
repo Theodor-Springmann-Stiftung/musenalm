@@ -1,6 +1,7 @@
 package dbmodels
 
 import (
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -17,11 +18,21 @@ import (
 
 const (
 	FTS5_PREFIX              = "fts5_"
+	FTS5_ROWIDS_TABLE        = "fts5_rowids"
 	DIVIDER_STR              = "; "
 	PUBLIC_PLACES_FTS5_FIELD = "public_places"
 	PUBLIC_AGENTS_FTS5_FIELD = "public_agents"
 	PUBLIC_SERIES_FTS5_FIELD = "public_series"
 )
+
+var FTS5_TABLES = []string{
+	AGENTS_TABLE,
+	PLACES_TABLE,
+	SERIES_TABLE,
+	ITEMS_TABLE,
+	ENTRIES_TABLE,
+	CONTENTS_TABLE,
+}
 
 var SERIES_FTS5_FIELDS = []string{
 	SERIES_TITLE_FIELD,
@@ -290,24 +301,91 @@ func CreateFTS5TableQuery(tablename string, fields ...string) string {
 	return str
 }
 
+func CreateFTS5RowIDsTableQuery() string {
+	return "CREATE TABLE IF NOT EXISTS " + FTS5_ROWIDS_TABLE + " (" +
+		"tbl TEXT NOT NULL, " +
+		"id TEXT NOT NULL, " +
+		"fts_rowid INTEGER NOT NULL, " +
+		"PRIMARY KEY (tbl, id)" +
+		") WITHOUT ROWID"
+}
+
+func CreateFTS5RowIDsTable(dbBuilder dbx.Builder) error {
+	_, err := dbBuilder.NewQuery(CreateFTS5RowIDsTableQuery()).Execute()
+	return err
+}
+
 func CreateFTS5Tables(app core.App) error {
+	err0 := CreateFTS5RowIDsTable(app.DB())
 	err1 := createFTS5Table(app, AGENTS_TABLE, AGENTS_FTS5_FIELDS)
 	err2 := createFTS5Table(app, PLACES_TABLE, PLACES_FTS5_FIELDS)
 	err3 := createFTS5Table(app, SERIES_TABLE, SERIES_FTS5_FIELDS)
 	err4 := createFTS5Table(app, ITEMS_TABLE, ITEMS_FTS5_FIELDS)
 	err5 := createFTS5Table(app, ENTRIES_TABLE, ENTRIES_FTS5_FIELDS)
 	err6 := createFTS5Table(app, CONTENTS_TABLE, CONTENTS_FTS5_FIELDS)
-	return errors.Join(err1, err2, err3, err4, err5, err6)
+	return errors.Join(err0, err1, err2, err3, err4, err5, err6)
 }
 
 func DropFTS5Tables(app core.App) error {
+	err0 := dropFTS5Table(app, FTS5_ROWIDS_TABLE)
 	err1 := dropFTS5Table(app, FTS5TableName(AGENTS_TABLE))
 	err2 := dropFTS5Table(app, FTS5TableName(PLACES_TABLE))
 	err3 := dropFTS5Table(app, FTS5TableName(SERIES_TABLE))
 	err4 := dropFTS5Table(app, FTS5TableName(ITEMS_TABLE))
 	err5 := dropFTS5Table(app, FTS5TableName(ENTRIES_TABLE))
 	err6 := dropFTS5Table(app, FTS5TableName(CONTENTS_TABLE))
-	return errors.Join(err1, err2, err3, err4, err5, err6)
+	return errors.Join(err0, err1, err2, err3, err4, err5, err6)
+}
+
+// SyncFTS5RowIDs ensures the fts5_rowids lookup table exists and mirrors the
+// current rowids of every existing fts5_* table (deduplicating any duplicate
+// record IDs in-place so each (tbl, id) maps to a single rowid).
+func SyncFTS5RowIDs(app core.App) error {
+	return runInFTS5Tx(app, func(txApp core.App) error {
+		db := txApp.DB()
+		if err := CreateFTS5RowIDsTable(db); err != nil {
+			return err
+		}
+		if _, err := db.NewQuery("DELETE FROM " + FTS5_ROWIDS_TABLE).Execute(); err != nil {
+			return err
+		}
+
+		for _, table := range FTS5_TABLES {
+			ftsTable := FTS5TableName(table)
+			var exists int
+			if err := db.NewQuery(
+				"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = {:name}",
+			).Bind(dbx.Params{"name": ftsTable}).Row(&exists); err != nil {
+				return err
+			}
+			if exists == 0 {
+				continue
+			}
+
+			var dupCount int
+			if err := db.NewQuery(
+				"SELECT COUNT(*) - COUNT(DISTINCT " + ID_FIELD + ") FROM " + ftsTable,
+			).Row(&dupCount); err != nil {
+				return err
+			}
+			if dupCount > 0 {
+				if _, err := db.NewQuery(
+					"DELETE FROM " + ftsTable + " WHERE rowid NOT IN (SELECT MAX(rowid) FROM " + ftsTable + " GROUP BY " + ID_FIELD + ")",
+				).Execute(); err != nil {
+					return err
+				}
+			}
+
+			if _, err := db.NewQuery(
+				"INSERT OR REPLACE INTO " + FTS5_ROWIDS_TABLE + " (tbl, id, fts_rowid) " +
+					"SELECT {:tbl}, " + ID_FIELD + ", rowid FROM " + ftsTable,
+			).Bind(dbx.Params{"tbl": table}).Execute(); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 }
 
 func FTS5TableName(table string) string {
@@ -327,8 +405,7 @@ func dropFTS5Table(app core.App, table string) error {
 }
 
 func InsertFTS5Agent(app core.App, agent *Agent) error {
-	query := FTS5InsertQuery(app, AGENTS_TABLE, AGENTS_FTS5_FIELDS)
-	return BulkInsertFTS5Agent(query, agent)
+	return upsertFTS5Row(app, AGENTS_TABLE, AGENTS_FTS5_FIELDS, agent.Id, FTS5ValuesAgent(agent)...)
 }
 
 func BulkInsertFTS5Agent(query *dbx.Query, agent *Agent) error {
@@ -341,8 +418,7 @@ func BulkInsertFTS5Agent(query *dbx.Query, agent *Agent) error {
 }
 
 func InsertFTS5Place(app core.App, place *Place) error {
-	query := FTS5InsertQuery(app, PLACES_TABLE, PLACES_FTS5_FIELDS)
-	return BulkInsertFTS5Place(query, place)
+	return upsertFTS5Row(app, PLACES_TABLE, PLACES_FTS5_FIELDS, place.Id, FTS5ValuesPlace(place)...)
 }
 
 func BulkInsertFTS5Place(query *dbx.Query, place *Place) error {
@@ -355,8 +431,7 @@ func BulkInsertFTS5Place(query *dbx.Query, place *Place) error {
 }
 
 func InsertFTS5Series(app core.App, series *Series) error {
-	query := FTS5InsertQuery(app, SERIES_TABLE, SERIES_FTS5_FIELDS)
-	return BulkInsertFTS5Series(query, series)
+	return upsertFTS5Row(app, SERIES_TABLE, SERIES_FTS5_FIELDS, series.Id, FTS5ValuesSeries(series)...)
 }
 
 func BulkInsertFTS5Series(query *dbx.Query, series *Series) error {
@@ -378,8 +453,7 @@ func BulkInsertFTS5Item(query *dbx.Query, item *Item) error {
 }
 
 func InsertFTS5Entry(app core.App, entry *Entry, places []*Place, agents []*Agent, series []*Series) error {
-	query := FTS5InsertQuery(app, ENTRIES_TABLE, ENTRIES_FTS5_FIELDS)
-	return BulkInsertFTS5Entry(query, entry, places, agents, series)
+	return upsertFTS5Row(app, ENTRIES_TABLE, ENTRIES_FTS5_FIELDS, entry.Id, FTS5ValuesEntry(entry, places, agents, series)...)
 }
 
 func BulkInsertFTS5Entry(query *dbx.Query, entry *Entry, places []*Place, agents []*Agent, series []*Series) error {
@@ -392,8 +466,7 @@ func BulkInsertFTS5Entry(query *dbx.Query, entry *Entry, places []*Place, agents
 }
 
 func InsertFTS5Content(app core.App, content *Content, entry *Entry, agents []*Agent) error {
-	query := FTS5InsertQuery(app, CONTENTS_TABLE, CONTENTS_FTS5_FIELDS)
-	return BulkInsertFTS5Content(query, content, entry, agents)
+	return upsertFTS5Row(app, CONTENTS_TABLE, CONTENTS_FTS5_FIELDS, content.Id, FTS5ValuesContent(content, entry, agents)...)
 }
 
 func BulkInsertFTS5Content(query *dbx.Query, content *Content, entry *Entry, agents []*Agent) error {
@@ -671,55 +744,208 @@ var fts5ParamsPool = sync.Pool{
 	},
 }
 
+func runInFTS5Tx(app core.App, fn func(txApp core.App) error) error {
+	if app.IsTransactional() {
+		return fn(app)
+	}
+	return app.RunInTransaction(fn)
+}
+
+func isMissingFTS5RowIDsTableErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such table: "+FTS5_ROWIDS_TABLE)
+}
+
+func deleteFTS5ByIDTx(dbBuilder dbx.Builder, table, id string) error {
+	var rowid int64
+	err := dbBuilder.NewQuery(
+		"SELECT fts_rowid FROM " + FTS5_ROWIDS_TABLE + " WHERE tbl = {:tbl} AND id = {:id}",
+	).Bind(dbx.Params{
+		"tbl": table,
+		"id":  id,
+	}).Row(&rowid)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if isMissingFTS5RowIDsTableErr(err) {
+			_, delErr := dbBuilder.NewQuery(
+				"DELETE FROM " + FTS5TableName(table) + " WHERE " + ID_FIELD + " = {:id}",
+			).Bind(dbx.Params{"id": id}).Execute()
+			return delErr
+		}
+		return err
+	}
+
+	if _, err := dbBuilder.NewQuery(
+		"DELETE FROM " + FTS5TableName(table) + " WHERE rowid = {:rowid}",
+	).Bind(dbx.Params{"rowid": rowid}).Execute(); err != nil {
+		return err
+	}
+
+	_, err = dbBuilder.NewQuery(
+		"DELETE FROM " + FTS5_ROWIDS_TABLE + " WHERE tbl = {:tbl} AND id = {:id}",
+	).Bind(dbx.Params{
+		"tbl": table,
+		"id":  id,
+	}).Execute()
+	return err
+}
+
+func deleteFTS5ByID(app core.App, table, id string) error {
+	return runInFTS5Tx(app, func(txApp core.App) error {
+		return deleteFTS5ByIDTx(txApp.DB(), table, id)
+	})
+}
+
+func insertFTS5RowTx(dbBuilder dbx.Builder, table string, fields []string, id string, values ...string) error {
+	if len(fields) != len(values) {
+		return errors.New("fields and values must have the same length")
+	}
+
+	tn := FTS5TableName(table)
+	query := "INSERT INTO " + tn + " (" + ID_FIELD + ", " + strings.Join(fields, ", ") +
+		") VALUES ({:" + ID_FIELD + "}, {:" + strings.Join(fields, "}, {:") + "})"
+
+	params := fts5ParamsPool.Get().(dbx.Params)
+	for key := range params {
+		delete(params, key)
+	}
+	params[ID_FIELD] = id
+	for i, field := range fields {
+		params[field] = values[i]
+	}
+
+	res, err := dbBuilder.NewQuery(query).Bind(params).Execute()
+	for key := range params {
+		delete(params, key)
+	}
+	fts5ParamsPool.Put(params)
+	if err != nil {
+		return err
+	}
+
+	rowid, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+
+	mapSQL := "INSERT OR REPLACE INTO " + FTS5_ROWIDS_TABLE + " (tbl, id, fts_rowid) VALUES ({:tbl}, {:id}, {:rowid})"
+	mapParams := dbx.Params{"tbl": table, "id": id, "rowid": rowid}
+	if _, err := dbBuilder.NewQuery(mapSQL).Bind(mapParams).Execute(); err != nil {
+		if isMissingFTS5RowIDsTableErr(err) {
+			if createErr := CreateFTS5RowIDsTable(dbBuilder); createErr != nil {
+				return createErr
+			}
+			_, err = dbBuilder.NewQuery(mapSQL).Bind(mapParams).Execute()
+		}
+		return err
+	}
+	return nil
+}
+
+func upsertFTS5Row(app core.App, table string, fields []string, id string, values ...string) error {
+	return runInFTS5Tx(app, func(txApp core.App) error {
+		if err := deleteFTS5ByIDTx(txApp.DB(), table, id); err != nil {
+			return err
+		}
+		return insertFTS5RowTx(txApp.DB(), table, fields, id, values...)
+	})
+}
+
 func InsertFTS5Batch(dbBuilder dbx.Builder, table string, fields []string, rows []FTS5Row) error {
 	if len(rows) == 0 {
 		return nil
 	}
+
+	tn := FTS5TableName(table)
+	var maxRowID int64
+	if err := dbBuilder.NewQuery("SELECT COALESCE(MAX(rowid), 0) FROM " + tn).Row(&maxRowID); err != nil {
+		return err
+	}
+
 	query := strings.Builder{}
 	query.WriteString("INSERT INTO ")
-	query.WriteString(FTS5TableName(table))
-	query.WriteString(" (")
+	query.WriteString(tn)
+	query.WriteString(" (rowid, ")
 	query.WriteString(ID_FIELD)
 	query.WriteString(", ")
 	query.WriteString(strings.Join(fields, ", "))
 	query.WriteString(") VALUES ")
 
+	mapQuery := strings.Builder{}
+	mapQuery.WriteString("INSERT OR REPLACE INTO ")
+	mapQuery.WriteString(FTS5_ROWIDS_TABLE)
+	mapQuery.WriteString(" (tbl, id, fts_rowid) VALUES ")
+
 	params := dbx.Params{}
+	mapParams := dbx.Params{"tbl": table}
 	for i := 0; i < len(rows); i++ {
 		if i > 0 {
 			query.WriteString(", ")
+			mapQuery.WriteString(", ")
 		}
 		row := rows[i]
 		if len(row.Values) != len(fields) {
 			return errors.New("fields and values must have the same length")
 		}
-		idKey := "id_" + strconv.Itoa(i)
+		suffix := strconv.Itoa(i)
+		ridKey := "rid_" + suffix
+		idKey := "id_" + suffix
+		rid := maxRowID + int64(i) + 1
+		params[ridKey] = rid
 		params[idKey] = row.Id
+		mapParams[idKey] = row.Id
+		mapParams[ridKey] = rid
+
 		query.WriteString("({:")
+		query.WriteString(ridKey)
+		query.WriteString("}, {:")
 		query.WriteString(idKey)
 		query.WriteString("}")
 		for j, field := range fields {
-			key := field + "_" + strconv.Itoa(i)
+			key := field + "_" + suffix
 			params[key] = row.Values[j]
 			query.WriteString(", {:")
 			query.WriteString(key)
 			query.WriteString("}")
 		}
 		query.WriteString(")")
+
+		mapQuery.WriteString("({:tbl}, {:")
+		mapQuery.WriteString(idKey)
+		mapQuery.WriteString("}, {:")
+		mapQuery.WriteString(ridKey)
+		mapQuery.WriteString("})")
 	}
 
-	_, err := dbBuilder.NewQuery(query.String()).Bind(params).Execute()
-	return err
+	if _, err := dbBuilder.NewQuery(query.String()).Bind(params).Execute(); err != nil {
+		return err
+	}
+
+	if _, err := dbBuilder.NewQuery(mapQuery.String()).Bind(mapParams).Execute(); err != nil {
+		if isMissingFTS5RowIDsTableErr(err) {
+			if createErr := CreateFTS5RowIDsTable(dbBuilder); createErr != nil {
+				return createErr
+			}
+			_, err = dbBuilder.NewQuery(mapQuery.String()).Bind(mapParams).Execute()
+		}
+		return err
+	}
+	return nil
 }
 
 func DeleteFTS5Data(app core.App) error {
+	err0 := deleteTableContents(app, FTS5_ROWIDS_TABLE)
+	if isMissingFTS5RowIDsTableErr(err0) {
+		err0 = nil
+	}
 	err1 := deleteTableContents(app, FTS5TableName(AGENTS_TABLE))
 	err2 := deleteTableContents(app, FTS5TableName(SERIES_TABLE))
 	err3 := deleteTableContents(app, FTS5TableName(ENTRIES_TABLE))
 	err4 := deleteTableContents(app, FTS5TableName(PLACES_TABLE))
 	err5 := deleteTableContents(app, FTS5TableName(ITEMS_TABLE))
 	err6 := deleteTableContents(app, FTS5TableName(CONTENTS_TABLE))
-	return errors.Join(err1, err2, err3, err4, err5, err6)
+	return errors.Join(err0, err1, err2, err3, err4, err5, err6)
 }
 
 func deleteTableContents(app core.App, table string) error {
@@ -731,16 +957,11 @@ func deleteTableContents(app core.App, table string) error {
 }
 
 func DeleteFTS5Entry(app core.App, entryID string) error {
-	query := "DELETE FROM " + FTS5TableName(ENTRIES_TABLE) + " WHERE " + ID_FIELD + " = {:id}"
-	_, err := app.DB().NewQuery(query).Bind(dbx.Params{"id": entryID}).Execute()
-	return err
+	return deleteFTS5ByID(app, ENTRIES_TABLE, entryID)
 }
 
 func UpdateFTS5Entry(app core.App, entry *Entry, places []*Place, agents []*Agent, series []*Series) error {
-	if err := DeleteFTS5Entry(app, entry.Id); err != nil {
-		return err
-	}
-	return InsertFTS5Entry(app, entry, places, agents, series)
+	return upsertFTS5Row(app, ENTRIES_TABLE, ENTRIES_FTS5_FIELDS, entry.Id, FTS5ValuesEntry(entry, places, agents, series)...)
 }
 
 func UpdateFTS5EntryAndRelatedContents(app core.App, entry *Entry, places []*Place, agents []*Agent, series []*Series) error {
@@ -775,16 +996,11 @@ func UpdateFTS5EntryAndRelatedContents(app core.App, entry *Entry, places []*Pla
 }
 
 func DeleteFTS5Agent(app core.App, agentID string) error {
-	query := "DELETE FROM " + FTS5TableName(AGENTS_TABLE) + " WHERE " + ID_FIELD + " = {:id}"
-	_, err := app.DB().NewQuery(query).Bind(dbx.Params{"id": agentID}).Execute()
-	return err
+	return deleteFTS5ByID(app, AGENTS_TABLE, agentID)
 }
 
 func UpdateFTS5Agent(app core.App, agent *Agent) error {
-	if err := DeleteFTS5Agent(app, agent.Id); err != nil {
-		return err
-	}
-	return InsertFTS5Agent(app, agent)
+	return upsertFTS5Row(app, AGENTS_TABLE, AGENTS_FTS5_FIELDS, agent.Id, FTS5ValuesAgent(agent)...)
 }
 
 func UpdateFTS5AgentAndRelated(app core.App, agent *Agent) error {
@@ -885,29 +1101,19 @@ func UpdateFTS5AgentAndRelated(app core.App, agent *Agent) error {
 }
 
 func DeleteFTS5Content(app core.App, contentID string) error {
-	query := "DELETE FROM " + FTS5TableName(CONTENTS_TABLE) + " WHERE " + ID_FIELD + " = {:id}"
-	_, err := app.DB().NewQuery(query).Bind(dbx.Params{"id": contentID}).Execute()
-	return err
+	return deleteFTS5ByID(app, CONTENTS_TABLE, contentID)
 }
 
 func UpdateFTS5Content(app core.App, content *Content, entry *Entry, agents []*Agent) error {
-	if err := DeleteFTS5Content(app, content.Id); err != nil {
-		return err
-	}
-	return InsertFTS5Content(app, content, entry, agents)
+	return upsertFTS5Row(app, CONTENTS_TABLE, CONTENTS_FTS5_FIELDS, content.Id, FTS5ValuesContent(content, entry, agents)...)
 }
 
 func DeleteFTS5Place(app core.App, placeID string) error {
-	query := "DELETE FROM " + FTS5TableName(PLACES_TABLE) + " WHERE " + ID_FIELD + " = {:id}"
-	_, err := app.DB().NewQuery(query).Bind(dbx.Params{"id": placeID}).Execute()
-	return err
+	return deleteFTS5ByID(app, PLACES_TABLE, placeID)
 }
 
 func UpdateFTS5Place(app core.App, place *Place) error {
-	if err := DeleteFTS5Place(app, place.Id); err != nil {
-		return err
-	}
-	return InsertFTS5Place(app, place)
+	return upsertFTS5Row(app, PLACES_TABLE, PLACES_FTS5_FIELDS, place.Id, FTS5ValuesPlace(place)...)
 }
 
 func UpdateFTS5PlaceAndRelatedEntries(app core.App, place *Place) error {
@@ -974,16 +1180,11 @@ func UpdateFTS5PlaceAndRelatedEntries(app core.App, place *Place) error {
 }
 
 func DeleteFTS5Series(app core.App, seriesID string) error {
-	query := "DELETE FROM " + FTS5TableName(SERIES_TABLE) + " WHERE " + ID_FIELD + " = {:id}"
-	_, err := app.DB().NewQuery(query).Bind(dbx.Params{"id": seriesID}).Execute()
-	return err
+	return deleteFTS5ByID(app, SERIES_TABLE, seriesID)
 }
 
 func UpdateFTS5Series(app core.App, series *Series) error {
-	if err := DeleteFTS5Series(app, series.Id); err != nil {
-		return err
-	}
-	return InsertFTS5Series(app, series)
+	return upsertFTS5Row(app, SERIES_TABLE, SERIES_FTS5_FIELDS, series.Id, FTS5ValuesSeries(series)...)
 }
 
 func UpdateFTS5SeriesAndRelatedEntries(app core.App, series *Series) error {

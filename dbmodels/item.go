@@ -31,21 +31,9 @@ func (a *Item) Entry() string {
 }
 
 func (i *Item) Entries() []string {
-	// Get the raw string value of the 'entries' field
-	raw := i.GetString(ENTRIES_TABLE)
-
-	// Check if it's likely a JSON array (starts with '[')
-	if len(raw) > 0 && raw[0] == '[' {
-		// If it is JSON, GetStringSlice will handle unmarshalling it
-		return i.GetStringSlice(ENTRIES_TABLE)
+	if id := i.Entry(); id != "" {
+		return []string{id}
 	}
-
-	// If it's not a JSON array, it's a single ID. Return it as a slice.
-	if raw != "" {
-		return []string{raw}
-	}
-
-	// Return an empty slice if the field is empty
 	return []string{}
 }
 

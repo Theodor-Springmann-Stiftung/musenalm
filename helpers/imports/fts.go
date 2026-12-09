@@ -314,7 +314,7 @@ func populateFTSTables(txApp core.App, ctx context.Context, trackState bool) (do
 	builder := txApp.DB()
 	batchSizeFor := func(fieldCount int) int {
 		const maxParams = 900
-		size := maxParams / (fieldCount + 1)
+		size := maxParams / (fieldCount + 2)
 		if size < 1 {
 			size = 1
 		}

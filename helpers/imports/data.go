@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -233,7 +234,7 @@ func shouldSkipImportTable(name string) bool {
 	if name == "" {
 		return true
 	}
-	if strings.HasPrefix(name, "_") {
+	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, dbmodels.FTS5_PREFIX) {
 		return true
 	}
 	switch name {

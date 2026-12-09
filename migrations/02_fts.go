@@ -9,6 +9,9 @@ import (
 func init() {
 	m.Register(func(app core.App) error {
 		app.Logger().Info("Migrating database to accomodate FTS5")
+		if err := dbmodels.CreateFTS5RowIDsTable(app.DB()); err != nil {
+			app.Logger().Error("Error creating FTS5 rowid lookup table", "error", err)
+		}
 		err := createFTS5(app, dbmodels.AGENTS_TABLE, dbmodels.AGENTS_FTS5_FIELDS)
 		if err != nil {
 			app.Logger().Error("Error creating FTS5 table for agents", "error", err)
@@ -41,6 +44,7 @@ func init() {
 
 		return nil
 	}, func(app core.App) error {
+		deleteTable(app, dbmodels.FTS5_ROWIDS_TABLE)
 		deleteTable(app, dbmodels.FTS5_PREFIX+dbmodels.AGENTS_TABLE)
 		deleteTable(app, dbmodels.FTS5_PREFIX+dbmodels.PLACES_TABLE)
 		deleteTable(app, dbmodels.FTS5_PREFIX+dbmodels.SERIES_TABLE)

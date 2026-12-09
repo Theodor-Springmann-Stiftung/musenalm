@@ -1,10 +1,6 @@
 package dbmodels
 
 import (
-	"fmt"
-	"strconv"
-	"strings"
-
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -304,45 +300,14 @@ func MaxContentMusenalmIDForEntry(app core.App, entryID string) (int, error) {
 }
 
 func Items_Entry(app core.App, id string) ([]*Item, error) {
-	var ret []*Item
-	err := app.RecordQuery(ITEMS_TABLE).
-		Where(dbx.NewExp(
-			ENTRIES_TABLE+" = {:id} OR (json_valid("+ENTRIES_TABLE+") = 1 AND EXISTS (SELECT 1 FROM json_each("+ENTRIES_TABLE+") WHERE value = {:id}))",
-			dbx.Params{"id": id},
-		)).
-		All(&ret)
-	return ret, err
+	return TableByFields[*Item](app, ITEMS_TABLE, ENTRIES_TABLE, id)
 }
 
 func Items_Entries(app core.App, ids []any) ([]*Item, error) {
 	if len(ids) == 0 {
 		return []*Item{}, nil
 	}
-
-	params := dbx.Params{}
-	idPlaceholders := make([]string, len(ids))
-	for i, id := range ids {
-		placeholder := "p" + strconv.Itoa(i)
-		params[placeholder] = id
-		idPlaceholders[i] = "{:" + placeholder + "}"
-	}
-	inClause := strings.Join(idPlaceholders, ", ")
-
-	fullExpression := fmt.Sprintf(
-		"%s IN (%s) OR (json_valid(%s) = 1 AND EXISTS (SELECT 1 FROM json_each(%s) WHERE value IN (%s)))",
-		ENTRIES_TABLE,
-		inClause,
-		ENTRIES_TABLE,
-		ENTRIES_TABLE,
-		inClause,
-	)
-
-	var ret []*Item
-	err := app.RecordQuery(ITEMS_TABLE).
-		Where(dbx.NewExp(fullExpression, params)).
-		All(&ret)
-
-	return ret, err
+	return TableByFields[*Item](app, ITEMS_TABLE, ENTRIES_TABLE, ids)
 }
 
 type EntryCount struct {
