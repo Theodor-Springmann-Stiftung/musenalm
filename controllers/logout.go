@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/Theodor-Springmann-Stiftung/musenalm/app"
 	"github.com/Theodor-Springmann-Stiftung/musenalm/dbmodels"
@@ -52,28 +54,36 @@ func Logout(e *core.RequestEvent, app *core.App) {
 
 	cookie, err := e.Request.Cookie(dbmodels.SESSION_COOKIE_NAME)
 	if err == nil && app != nil {
-		go func() {
-			app := *app
-			session, err := dbmodels.Sessions_Token(app, cookie.Value)
-			if err == nil {
-				session.SetStatus(dbmodels.TOKEN_STATUS_VALUES[1])
-				if err := app.Save(session); err != nil {
-					app.Logger().Error("Failed to update session status.", "error", err.Error())
-				}
-			} else {
-				app.Logger().Error("Failed to find session record.", "error", err.Error())
+		middleware.SESSION_CACHE.Delete(cookie.Value)
+		pbApp := *app
+		session, err := dbmodels.Sessions_Token(pbApp, cookie.Value)
+		if err == nil {
+			session.SetStatus(dbmodels.TOKEN_STATUS_VALUES[3])
+			if err := pbApp.Save(session); err != nil {
+				pbApp.Logger().Error("Failed to update session status.", "error", err.Error())
 			}
-
-			middleware.SESSION_CACHE.Delete(cookie.Value)
-		}()
+		} else {
+			pbApp.Logger().Error("Failed to find session record.", "error", err.Error())
+		}
 	}
 }
 
-func RedirectTo(e *core.RequestEvent) error {
-	redirect := URL_ADMIN_START
-
-	if r := e.Request.URL.Query().Get("redirectTo"); r != "" {
-		redirect = r
+func safeRedirectPath(raw, fallback string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, "/\\") {
+		return fallback
 	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return fallback
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return fallback
+	}
+	return raw
+}
+
+func RedirectTo(e *core.RequestEvent) error {
+	redirect := safeRedirectPath(e.Request.URL.Query().Get("redirectTo"), URL_ADMIN_START)
 	return e.Redirect(303, redirect)
 }

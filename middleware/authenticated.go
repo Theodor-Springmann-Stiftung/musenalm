@@ -32,7 +32,7 @@ func Authenticated(app core.App) func(*core.RequestEvent) error {
 		if token != "" {
 			a, err := dbmodels.AccessTokens_Token(app, token)
 			if err != nil {
-				slog.Error("Failed to find access token", "token", token, "error", err)
+				slog.Error("Failed to find access token", "error", err)
 			} else {
 				if a.User() != "" {
 					u, err := dbmodels.Users_ID(app, a.User())
@@ -90,12 +90,12 @@ func Authenticated(app core.App) func(*core.RequestEvent) error {
 
 		slog.Debug("User session detected", "user", user.Id, "name", user.Name, "session", session.ID)
 
-		if session.IsExpired() || (!user.IsSuperuser && user.Deactivated) {
-			// TODO: (Maybe) less rigid handling here: for creation or update of items forgive shortly
-			// expired tokens, if CSRF and everything else is a match.
-			slog.Warn("Session expired", "user", user.Id, "name", user.Name, "session", session.ID)
+		if !session.IsActive() || session.IsExpired() || (!user.IsSuperuser && user.Deactivated) {
+			slog.Warn("Session inactive or expired", "user", user.Id, "name", user.Name, "session", session.ID)
 			SESSION_CACHE.Delete(cookie.Value)
-			go func() {
+			e.SetCookie(deact_cookie)
+			e.Response.Header().Set("Clear-Site-Data", "\"cookies\"")
+			if session.IsActive() && session.IsExpired() {
 				r, err := dbmodels.Sessions_ID(app, session.ID)
 				if err == nil {
 					r.SetStatus(dbmodels.TOKEN_STATUS_VALUES[1])
@@ -103,9 +103,7 @@ func Authenticated(app core.App) func(*core.RequestEvent) error {
 						app.Logger().Error("Failed to save session status", "session", session.ID, "error", err)
 					}
 				}
-				e.SetCookie(deact_cookie)
-				e.Response.Header().Set("Clear-Site-Data", "\"cookies\"")
-			}()
+			}
 			return e.Next()
 		}
 

@@ -82,8 +82,8 @@ func (p *ReihenAdminPage) Setup(router *router.Router[*core.RequestEvent], ia pa
 
 func (p *ReihenAdminPage) handleDeleteInfo(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		if _, redir := requireAdminUserRedirect(e, false); redir != nil {
-			return redir
+		if _, handled, err := requireAdminEditorRedirect(e); handled {
+			return err
 		}
 
 		id := e.Request.PathValue("id")
@@ -111,9 +111,9 @@ func (p *ReihenAdminPage) handleDeleteInfo(engine *templating.Engine, app core.A
 
 func (p *ReihenAdminPage) handleRow(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		req, redir := requireAdminUserRedirect(e, false)
-		if redir != nil {
-			return redir
+		req, handled, err := requireAdminUserRedirect(e, false)
+		if handled {
+			return err
 		}
 		data, err := p.buildSingleSeriesRowData(app, e.Request.PathValue("id"), req)
 		if err != nil {
@@ -125,9 +125,9 @@ func (p *ReihenAdminPage) handleRow(engine *templating.Engine, app core.App) Han
 
 func (p *ReihenAdminPage) handleDetails(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		req, redir := requireAdminUserRedirect(e, false)
-		if redir != nil {
-			return redir
+		req, handled, err := requireAdminUserRedirect(e, false)
+		if handled {
+			return err
 		}
 		data, err := p.buildSingleSeriesRowData(app, e.Request.PathValue("id"), req)
 		if err != nil {

@@ -205,6 +205,9 @@ func loadRecentInhalte(appInstance core.App, todoOnly bool) ([]startContentView,
 
 func (p *AdminStartPage) scansHandler(engine *templating.Engine, appInstance core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
+		if _, handled, err := requireAdminUserRedirect(e, false); handled {
+			return err
+		}
 		random := e.Request.URL.Query().Get("random") == "1"
 		paths := loadScanPaths(appInstance, random)
 		data := map[string]any{
@@ -217,6 +220,9 @@ func (p *AdminStartPage) scansHandler(engine *templating.Engine, appInstance cor
 
 func (p *AdminStartPage) baendeHandler(engine *templating.Engine, appInstance core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
+		if _, handled, err := requireAdminUserRedirect(e, false); handled {
+			return err
+		}
 		todoMode := e.Request.URL.Query().Get("mode") == "todo"
 		items, err := loadRecentBaende(appInstance, todoMode)
 		if err != nil {
@@ -232,6 +238,9 @@ func (p *AdminStartPage) baendeHandler(engine *templating.Engine, appInstance co
 
 func (p *AdminStartPage) inhalteHandler(engine *templating.Engine, appInstance core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
+		if _, handled, err := requireAdminUserRedirect(e, false); handled {
+			return err
+		}
 		todoMode := e.Request.URL.Query().Get("mode") == "todo"
 		items, err := loadRecentInhalte(appInstance, todoMode)
 		if err != nil {
@@ -247,6 +256,10 @@ func (p *AdminStartPage) inhalteHandler(engine *templating.Engine, appInstance c
 
 func (p *AdminStartPage) pageHandler(engine *templating.Engine, appInstance core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
+		req, handled, err := requireAdminUserRedirect(e, true)
+		if handled {
+			return err
+		}
 		data := map[string]any{}
 
 		recentBaende, err := loadRecentBaende(appInstance, false)
@@ -290,7 +303,6 @@ func (p *AdminStartPage) pageHandler(engine *templating.Engine, appInstance core
 			return engine.Response500(e, err, data)
 		}
 
-		req := templating.NewRequest(e)
 		var sessionMinutesLeft int64
 		var sessionExpiresAt types.DateTime
 		if session := req.Session(); session != nil && !session.Expires.IsZero() {

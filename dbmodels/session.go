@@ -18,10 +18,15 @@ type FixedSession struct {
 	LastAccess types.DateTime `json:"last_access"`
 	Persist    bool           `json:"persist"`
 	CSRF       string         `json:"csrf"`
+	Status     string         `json:"status"`
 }
 
 func (s *FixedSession) IsExpired() bool {
 	return s.Expires.IsZero() || s.Expires.Before(types.NowDateTime())
+}
+
+func (s FixedSession) IsActive() bool {
+	return s.Status == TOKEN_STATUS_VALUES[0]
 }
 
 var _ core.RecordProxy = (*Place)(nil)
@@ -147,5 +152,6 @@ func (u *Session) Fixed() FixedSession {
 		LastAccess: u.LastAccess(),
 		Persist:    u.Persist(),
 		CSRF:       u.CSRF(),
+		Status:     u.Status(),
 	}
 }

@@ -97,4 +97,15 @@ func TestCreateSessionTokenUsesDurationForExactExpiry(t *testing.T) {
 	if !storedSession.Persist() {
 		t.Fatal("expected persistent session record")
 	}
+	if !storedSession.Fixed().IsActive() {
+		t.Fatal("expected newly created session to be active")
+	}
+
+	storedSession.SetStatus(TOKEN_STATUS_VALUES[3]) // revoked
+	if err := testApp.Save(storedSession); err != nil {
+		t.Fatalf("save revoked session: %v", err)
+	}
+	if _, err := Sessions_Token(testApp, session.SessionTokenClear); err == nil {
+		t.Fatal("expected Sessions_Token to reject revoked session")
+	}
 }

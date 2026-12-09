@@ -241,12 +241,14 @@ func Users_Email(app core.App, email string) (*User, error) {
 
 func Sessions_Token(app core.App, token string) (*Session, error) {
 	t := HashStringSHA256(token)
-	ret, err := TableByField[Session](
-		app,
-		SESSIONS_TABLE,
-		SESSIONS_TOKEN_FIELD,
-		t,
-	)
+	var ret Session
+	err := app.RecordQuery(SESSIONS_TABLE).
+		Where(dbx.HashExp{
+			SESSIONS_TOKEN_FIELD:  t,
+			SESSIONS_STATUS_FIELD: TOKEN_STATUS_VALUES[0],
+		}).
+		Limit(1).
+		One(&ret)
 	return &ret, err
 }
 

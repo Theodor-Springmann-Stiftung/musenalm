@@ -49,18 +49,24 @@ func (p *UserManagementAccessPage) GET(engine *templating.Engine, app core.App) 
 		path_access := URL_USER_CREATE + role
 		record, err := app.FindFirstRecordByData(dbmodels.ACCESS_TOKENS_TABLE, dbmodels.ACCESS_TOKENS_URL_FIELD, path_access)
 		var access_token *dbmodels.AccessToken
-		if err != nil {
+		if err == nil && record != nil {
+			existing := dbmodels.NewAccessToken(record)
+			if existing.Status() == dbmodels.TOKEN_STATUS_VALUES[0] && !existing.IsExpired() {
+				existing.SetExpires(types.NowDateTime().Add(7 * 24 * time.Hour))
+				if err := app.Save(existing); err != nil {
+					return engine.Response500(e, err, nil)
+				}
+				access_token = existing
+			} else if delErr := app.Delete(record); delErr != nil {
+				return engine.Response500(e, delErr, nil)
+			}
+		}
+		if access_token == nil {
 			token, err := dbmodels.CreateAccessToken(app, "", path_access, 7*24*time.Hour)
 			if err != nil {
 				return engine.Response500(e, err, nil)
 			}
 			access_token = token
-		} else {
-			access_token = dbmodels.NewAccessToken(record)
-			access_token.SetExpires(types.NowDateTime().Add(7 * 24 * time.Hour))
-			if err := app.Save(access_token); err != nil {
-				return engine.Response500(e, err, nil)
-			}
 		}
 
 		// TODO: check if access token exists, if not generate
@@ -100,9 +106,20 @@ func (p *UserManagementAccessPage) POST(engine *templating.Engine, app core.App)
 		}
 
 		path_access := URL_USER_CREATE + role
-		record, err := app.FindFirstRecordByData(dbmodels.ACCESS_TOKENS_TABLE, dbmodels.ACCESS_TOKENS_URL_FIELD, path_access)
+		existingRecords, err := app.FindRecordsByFilter(
+			dbmodels.ACCESS_TOKENS_TABLE,
+			dbmodels.ACCESS_TOKENS_URL_FIELD+" = {:url}",
+			"",
+			0,
+			0,
+			map[string]any{"url": path_access},
+		)
 		if err == nil {
-			go app.Delete(record)
+			for _, rec := range existingRecords {
+				if delErr := app.Delete(rec); delErr != nil {
+					return engine.Response500(e, delErr, nil)
+				}
+			}
 		}
 
 		token, err := dbmodels.CreateAccessToken(app, "", path_access, 7*24*time.Hour)
@@ -124,8 +141,7 @@ func (p *UserManagementAccessPage) POST(engine *templating.Engine, app core.App)
 }
 
 func SetRedirect(data map[string]any, e *core.RequestEvent) {
-	redirect_url := e.Request.URL.Query().Get("redirectTo")
-	if redirect_url != "" {
-		data["redirect_url"] = redirect_url
+	if redirectURL := safeRedirectPath(e.Request.URL.Query().Get("redirectTo"), ""); redirectURL != "" {
+		data["redirect_url"] = redirectURL
 	}
 }

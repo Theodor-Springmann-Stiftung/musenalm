@@ -90,8 +90,8 @@ func (p *BaendePage) Setup(router *router.Router[*core.RequestEvent], ia pagemod
 
 func (p *BaendePage) handleDeleteInfo(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		if _, redir := requireAdminUserRedirect(e, false); redir != nil {
-			return redir
+		if _, handled, err := requireAdminEditorRedirect(e); handled {
+			return err
 		}
 
 		id := e.Request.PathValue("id")

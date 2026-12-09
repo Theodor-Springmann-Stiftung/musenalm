@@ -101,12 +101,13 @@ func DeleteSessionsForUser(app core.App, uid string) error {
 	return nil
 }
 
-func (p *UserEditPage) InvalidDataResponse(engine *templating.Engine, e *core.RequestEvent, error string, user dbmodels.FixedUser) error {
+func (p *UserEditPage) InvalidDataResponse(engine *templating.Engine, e *core.RequestEvent, errorMsg string, user dbmodels.FixedUser) error {
 	data := make(map[string]any)
 	err := p.getData(e.App, data, e)
 	if err != nil {
 		return engine.Response500(e, err, data)
 	}
+	data["error"] = errorMsg
 
 	str, err := engine.RenderToString(e, data, p.Template, p.Layout)
 	if err != nil {
@@ -244,9 +245,9 @@ func (p *UserEditPage) POST(engine *templating.Engine, app core.App) HandleFunc 
 			return p.InvalidDataResponse(engine, e, err.Error(), fu)
 		}
 
-		slog.Info("UserEditPage: User edited", "user_id", user_proxy.Id, "role_changed", rolechanged, "password_changed", passwordchanged, "formdata", formdata)
+		slog.Info("UserEditPage: User edited", "user_id", user_proxy.Id, "role_changed", rolechanged, "password_changed", passwordchanged)
 		if rolechanged || (passwordchanged && formdata.Logout == "on") {
-			slog.Error("UserEditPage: Deleting sessions for user", "user_id", user_proxy.Id, "role_changed", rolechanged, "password_changed", passwordchanged)
+			slog.Info("UserEditPage: Deleting sessions for user", "user_id", user_proxy.Id, "role_changed", rolechanged, "password_changed", passwordchanged)
 			if err := DeleteSessionsForUser(app, user_proxy.Id); err != nil {
 				return p.InvalidDataResponse(engine, e, "Fehler beim Löschen der Sitzungen: "+err.Error(), fu)
 			}
@@ -257,7 +258,7 @@ func (p *UserEditPage) POST(engine *templating.Engine, app core.App) HandleFunc 
 			}
 		}
 
-		go middleware.SESSION_CACHE.DeleteSessionByUserID(user_proxy.Id)
+		middleware.SESSION_CACHE.DeleteSessionByUserID(user_proxy.Id)
 
 		fu = user_proxy.Fixed()
 		data["user"] = &fu

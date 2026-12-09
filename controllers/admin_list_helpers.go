@@ -43,15 +43,26 @@ type adminListRouteSpec struct {
 	BuildFilter      func(kind string) (*adminLazyFilterData, error)
 }
 
-func requireAdminUserRedirect(e *core.RequestEvent, withReturnURL bool) (*templating.Request, error) {
+func requireAdminUserRedirect(e *core.RequestEvent, withReturnURL bool) (*templating.Request, bool, error) {
 	req := templating.NewRequest(e)
 	if req.User() == nil {
 		if withReturnURL {
-			return req, e.Redirect(303, URL_LOGIN+"?redirectTo="+url.QueryEscape(req.FullURL()))
+			return req, true, e.Redirect(303, URL_LOGIN+"?redirectTo="+url.QueryEscape(req.FullURL()))
 		}
-		return req, e.Redirect(303, URL_LOGIN)
+		return req, true, e.Redirect(303, URL_LOGIN)
 	}
-	return req, nil
+	return req, false, nil
+}
+
+func requireAdminEditorRedirect(e *core.RequestEvent) (*templating.Request, bool, error) {
+	req, handled, err := requireAdminUserRedirect(e, false)
+	if handled {
+		return req, true, err
+	}
+	if !req.IsEditor() {
+		return req, true, e.Error(403, "Forbidden", nil)
+	}
+	return req, false, nil
 }
 
 func boolHeaderValue(value any) string {
@@ -102,9 +113,9 @@ func bindAdminListRoutes(rg *router.RouterGroup[*core.RequestEvent], engine *tem
 	}
 
 	rg.GET("", func(e *core.RequestEvent) error {
-		req, redir := requireAdminUserRedirect(e, true)
-		if redir != nil {
-			return redir
+		req, handled, err := requireAdminUserRedirect(e, true)
+		if handled {
+			return err
 		}
 		data, err := spec.BuildData(e, req, true, true)
 		if err != nil {
@@ -117,9 +128,9 @@ func bindAdminListRoutes(rg *router.RouterGroup[*core.RequestEvent], engine *tem
 	})
 
 	rg.GET("results/", func(e *core.RequestEvent) error {
-		req, redir := requireAdminUserRedirect(e, true)
-		if redir != nil {
-			return redir
+		req, handled, err := requireAdminUserRedirect(e, true)
+		if handled {
+			return err
 		}
 		data, err := spec.BuildData(e, req, true, false)
 		if err != nil {
@@ -135,9 +146,9 @@ func bindAdminListRoutes(rg *router.RouterGroup[*core.RequestEvent], engine *tem
 	})
 
 	rg.GET("more/", func(e *core.RequestEvent) error {
-		req, redir := requireAdminUserRedirect(e, true)
-		if redir != nil {
-			return redir
+		req, handled, err := requireAdminUserRedirect(e, true)
+		if handled {
+			return err
 		}
 		data, err := spec.BuildData(e, req, false, false)
 		if err != nil {
@@ -152,8 +163,8 @@ func bindAdminListRoutes(rg *router.RouterGroup[*core.RequestEvent], engine *tem
 
 	if spec.BuildFilter != nil && spec.FilterTemplate != "" {
 		rg.GET("filters/{kind}/", func(e *core.RequestEvent) error {
-			if _, redir := requireAdminUserRedirect(e, false); redir != nil {
-				return redir
+			if _, handled, err := requireAdminUserRedirect(e, false); handled {
+				return err
 			}
 			data, err := spec.BuildFilter(e.Request.PathValue("kind"))
 			if err != nil {

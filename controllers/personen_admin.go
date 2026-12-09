@@ -67,8 +67,8 @@ func (p *PersonenAdminPage) Setup(router *router.Router[*core.RequestEvent], ia 
 
 func (p *PersonenAdminPage) handleDeleteInfo(engine *templating.Engine, app core.App) HandleFunc {
 	return func(e *core.RequestEvent) error {
-		if _, redir := requireAdminUserRedirect(e, false); redir != nil {
-			return redir
+		if _, handled, err := requireAdminEditorRedirect(e); handled {
+			return err
 		}
 
 		id := strings.TrimSpace(e.Request.PathValue("id"))
