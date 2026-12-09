@@ -85,7 +85,7 @@ func TestMigrateGraphicContentAgentsToArtist(t *testing.T) {
 	cEmpty := makeContent("Unklassifiziert", nil)
 
 	rGraphikAutor := makeRel(cGraphik.Id, "Autor:in")
-	rGraphikKupfer := makeRel(cGraphik.Id, "Kupferstecher:in")
+	rGraphikStecher := makeRel(cGraphik.Id, "Stecher:in")
 	rGraphikZeichner := makeRel(cGraphik.Id, "Zeichner:in")
 	rGraphikDruck := makeRel(cGraphik.Id, "Druck")
 	rGraphikKuenstler := makeRel(cGraphik.Id, "Künstler:in")
@@ -126,7 +126,7 @@ func TestMigrateGraphicContentAgentsToArtist(t *testing.T) {
 	assertRole("Graphik+Text Autor:in", rMixedAutor.Id, "Künstler:in")
 
 	// Preserved manual roles on graphic contents
-	assertRole("Graphik Kupferstecher:in", rGraphikKupfer.Id, "Kupferstecher:in")
+	assertRole("Graphik Stecher:in", rGraphikStecher.Id, "Stecher:in")
 	assertRole("Graphik Zeichner:in", rGraphikZeichner.Id, "Zeichner:in")
 	assertRole("Graphik Druck", rGraphikDruck.Id, "Druck")
 	assertRole("Graphik Künstler:in", rGraphikKuenstler.Id, "Künstler:in")

@@ -65,16 +65,18 @@
 		{{- if $contentAgents -}}
 			<div class="text-sm font-bold text-gray-700">Personen</div>
 			<div class="text-base">
-				<div class="flex flex-col">
+				<div class="flex flex-col gap-1">
 					{{- range $_, $rel := $contentAgents -}}
 						{{- $agent := index $agents $rel.Agent -}}
 						{{- if $agent -}}
 							<div class="font-sans w-max">
 								<a href="/person/{{- $agent.MusenalmID -}}" class="no-underline hover:text-slate-900">
 									{{- $agent.Name -}}
-								</a>
-								{{- if $agent.BiographicalData -}}
-									<span> ({{ $agent.BiographicalData }})</span>
+								</a>{{ if $agent.BiographicalData }} <span>({{ $agent.BiographicalData }})</span>{{ end }}
+								{{- if $rel.Type -}}
+									<span class="ml-2 px-2 py-0.5 rounded text-sm font-sans bg-slate-200 inline-block">
+										{{- $rel.Type -}}
+									</span>
 								{{- end -}}
 							</div>
 						{{- end -}}

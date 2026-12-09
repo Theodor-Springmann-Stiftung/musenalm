@@ -22,14 +22,21 @@
     "Zeichnung": 8
   },
   "role_assignments": {
-    "Zeichner:in": 9228,
-    "Stecher:in": 11550,
-    "Maler:in": 1186,
-    "Künstler:in": 370,
-    "Lithograph:in": 48,
-    "Druck": 29
+    "Zeichner:in": 8986,
+    "Stecher:in": 11365,
+    "Künstler:in": 859,
+    "Maler:in": 1135,
+    "Lithograph:in": 45,
+    "Druck": 21
   },
   "total_input_tokens": 145055383,
   "total_output_tokens": 0,
-  "avg_latency_ms": 2613
+  "avg_latency_ms": 2613,
+  "low_confidence_fallback": {
+    "applied_at": "2026-12-09T19:25:21.931389+00:00",
+    "effective_confidence_lt": 0.65,
+    "max_role_noul_lt": 0.65,
+    "relations_reverted_to_kuenstler": 489,
+    "contents_updated": 465
+  }
 }

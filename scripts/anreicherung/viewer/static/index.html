@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Musenalm &mdash; Personen-Review</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="toolbar-main">
+        <div class="brand">
+          <h1>Musenalm</h1>
+          <span class="progress-pill" id="global-review-pill">0 gepr&uuml;ft</span>
+        </div>
+
+        <div class="search-wrap">
+          <input
+            type="search"
+            id="filter-q"
+            placeholder="Suche (Name, Verantwortlichkeit, Titel, ID…)"
+            autocomplete="off"
+          />
+          <button class="search-clear" id="btn-clear-q" title="Suche leeren">&times;</button>
+        </div>
+
+        <select id="filter-sort" class="ctrl-select" title="Sortierung">
+          <option value="agent_conf_asc" selected>Unsicherste Rollen zuerst</option>
+          <option value="agent_conf_desc">Sicherste Rollen zuerst</option>
+          <option value="doppel_uncertain">Doppelrolle am unsichersten</option>
+          <option value="media_conf_asc">Unsicherste Technik zuerst</option>
+          <option value="agents_desc">Meiste Personen zuerst</option>
+          <option value="musenalm_id_asc">ID aufsteigend</option>
+          <option value="musenalm_id_desc">ID absteigend</option>
+          <option value="year_asc">Jahr aufsteigend</option>
+          <option value="year_desc">Jahr absteigend</option>
+          <option value="reviewed_desc">Zuletzt gepr&uuml;ft</option>
+        </select>
+
+        <div class="seg-group" id="quick-review-seg" title="Pr&uuml;fstatus">
+          <button type="button" class="seg-btn active" data-review="ALL">Alle</button>
+          <button type="button" class="seg-btn" data-review="unreviewed">Ungepr&uuml;ft</button>
+          <button type="button" class="seg-btn" data-review="decided">Gepr&uuml;ft</button>
+        </div>
+
+        <button type="button" class="btn" id="btn-toggle-filters">
+          Filter <span class="filter-dot hidden" id="filter-active-count">0</span>
+        </button>
+
+        <label class="toggle-chip" title="Alle Gemini-Wahrscheinlichkeiten (Choice + Ja/Nein) auf jeder Karte direkt einblenden">
+          <input type="checkbox" id="toggle-show-probs" />
+          Details
+        </label>
+
+        <button type="button" class="btn btn-ghost" id="btn-stats" title="Statistiken &amp; Rollen-Verteilung anzeigen">Statistik</button>
+        <button type="button" class="btn btn-ghost" id="btn-abbrevs" title="Abk&uuml;rzungen (abbrevs.md)">Abk.</button>
+        <a class="btn btn-ghost" href="/api/export/decisions" download="user_decisions.json" title="Alle user_decision herunterladen">Export</a>
+      </div>
+
+      <!-- Collapsible Filter Drawer (collapsed by default so screen stays clean) -->
+      <div class="filter-drawer hidden" id="filter-drawer">
+        <div class="drawer-row">
+          <label class="field-inline">
+            <span>Unsicherheit</span>
+            <select id="filter-uncertainty">
+              <option value="ALL">Alle</option>
+              <option value="agent_lt_50">Rolle &lt; 50%</option>
+              <option value="agent_lt_70">Rolle &lt; 70%</option>
+              <option value="agent_lt_80">Rolle &lt; 80%</option>
+              <option value="agent_mismatch">Rolle &ne; Ja/Nein</option>
+              <option value="doppel_borderline">Doppelrolle knapp (35&ndash;65%)</option>
+              <option value="media_lt_80">Technik &lt; 80%</option>
+              <option value="mismatch">Alle Mismatches</option>
+            </select>
+          </label>
+
+          <label class="field-inline">
+            <span>Max. Rollen-%</span>
+            <input type="number" id="filter-max-conf" min="0" max="100" step="5" placeholder="%" />
+          </label>
+
+          <label class="field-inline">
+            <span>Review-Typ</span>
+            <select id="filter-review-detail">
+              <option value="ALL">Alle</option>
+              <option value="unreviewed">Ungepr&uuml;ft</option>
+              <option value="decided">Alle gepr&uuml;ften</option>
+              <option value="confirmed">Best&auml;tigt</option>
+              <option value="corrected">Korrigiert</option>
+              <option value="flagged">Markiert</option>
+            </select>
+          </label>
+
+          <label class="field-inline">
+            <span>Scan</span>
+            <select id="filter-scan">
+              <option value="ALL">Alle</option>
+              <option value="with_scan">Mit Scan</option>
+              <option value="without_scan">Ohne Scan</option>
+              <option value="blocked_fallback">Bildfilter-Fallback</option>
+              <option value="multi_scan">Mehrere Scans</option>
+            </select>
+          </label>
+
+          <label class="field-inline">
+            <span>Typ</span>
+            <select id="filter-mtype">
+              <option value="ALL">Alle</option>
+            </select>
+          </label>
+
+          <button type="button" class="btn btn-sm" id="btn-reset-filters">Alle Filter zur&uuml;cksetzen</button>
+        </div>
+
+        <div class="drawer-row">
+          <div class="chip-group" id="role-chips"></div>
+        </div>
+        <div class="drawer-row">
+          <div class="chip-group" id="media-chips"></div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="feed-main">
+    <div class="feed-status-bar">
+      <div class="quick-pills" id="quick-presets">
+        <button type="button" class="qpill" data-preset="agent_lt_80">Unsichere Rollen &lt;80%</button>
+        <button type="button" class="qpill" data-preset="agent_mismatch">Rolle &ne; Ja/Nein</button>
+        <button type="button" class="qpill" data-preset="kuenstler">Nur K&uuml;nstler:in</button>
+        <button type="button" class="qpill" data-preset="double">Doppelrollen</button>
+        <button type="button" class="qpill" data-preset="flagged">Markierte</button>
+      </div>
+      <div class="feed-controls">
+        <span id="list-count">Lade&hellip;</span>
+        <select id="filter-page-size" class="ctrl-select-sm" title="Eintr&auml;ge pro Seite">
+          <option value="25">25 / Seite</option>
+          <option value="50" selected>50 / Seite</option>
+          <option value="100">100 / Seite</option>
+        </select>
+        <div class="pager-inline" id="pager-top"></div>
+      </div>
+    </div>
+
+    <div class="cards-feed" id="cards-feed"></div>
+
+    <div class="feed-footer-bar">
+      <div class="pager-inline" id="pager-bottom"></div>
+    </div>
+  </main>
+
+  <!-- Fullscreen Zoom Lightbox -->
+  <div class="lightbox hidden" id="lightbox">
+    <div class="lightbox-toolbar">
+      <span id="lightbox-caption"></span>
+      <div class="lightbox-controls">
+        <button class="btn btn-sm" id="lb-zoom-out">&minus;</button>
+        <span id="lb-zoom-label">Fit</span>
+        <button class="btn btn-sm" id="lb-zoom-in">+</button>
+        <button class="btn btn-sm" id="lb-zoom-reset">Einpassen</button>
+        <a class="btn btn-sm" id="lb-open-raw" target="_blank" rel="noopener">Original</a>
+        <button class="btn btn-sm" id="lb-close">Schlie&szlig;en (Esc)</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightbox-stage">
+      <img id="lightbox-img" alt="Scan Zoom" />
+    </div>
+  </div>
+
+  <!-- Statistics Modal -->
+  <div class="modal-backdrop hidden" id="stats-modal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <h2>Statistik &amp; Verteilung</h2>
+          <div class="seg-group" id="stats-thresh-seg" title="Schwelle f&uuml;r &raquo;sichere&laquo; Zuordnungen">
+            <button type="button" class="seg-btn active" data-sthresh="0.80">&ge; 80%</button>
+            <button type="button" class="seg-btn" data-sthresh="0.85">&ge; 85%</button>
+            <button type="button" class="seg-btn" data-sthresh="0.90">&ge; 90%</button>
+            <button type="button" class="seg-btn" data-sthresh="0.95">&ge; 95%</button>
+          </div>
+          <label class="toggle-chip" style="font-size:0.82rem;">
+            <input type="checkbox" id="stats-only-filtered" />
+            Nur aktuelle Filter
+          </label>
+        </div>
+        <button class="btn btn-sm" id="btn-close-stats">&times;</button>
+      </div>
+      <div class="modal-body stats-body" id="stats-body"></div>
+    </div>
+  </div>
+
+  <!-- Abbreviations Modal -->
+  <div class="modal-backdrop hidden" id="abbrevs-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Historische Abk&uuml;rzungen (abbrevs.md)</h2>
+        <button class="btn btn-sm" id="btn-close-abbrevs">&times;</button>
+      </div>
+      <div class="modal-body" id="abbrevs-body"></div>
+      <div class="modal-footer">
+        <p class="hint-text">
+          Lateinische K&uuml;rzel (<code>pinx.</code>, <code>del.</code>, <code>sc.</code>, <code>fec.</code>) stehen meist <strong>nach</strong> dem Namen. Alleiniges <code>fecit</code>/<code>fec.</code> bedeutet meist Vorlage und Stich (Doppelrolle).
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

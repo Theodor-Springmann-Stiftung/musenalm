@@ -157,7 +157,7 @@
 			{{- if $rcas -}}
 				<div class="fieldlabel">Personen</div>
 				<div class="fieldvalue">
-					<div class="flex flex-col">
+					<div class="flex flex-col gap-1">
 						{{- range $_, $rca := $rcas -}}
 							{{- $agent := agentDisplay $rca.Agent -}}
 							<div class="font-sans w-max">
@@ -165,8 +165,13 @@
 									href="/person/{{- $agent.MusenalmID -}}"
 									class="inline-block {{ if $isPerson }}search-text{{ end }}">
 									{{- $agent.Name -}}
-								</a>
-								{{- if $agent.LifeDates -}} ({{ $agent.LifeDates }}){{- end -}}
+								</a>{{ if $agent.LifeDates }} ({{ $agent.LifeDates }}){{ end }}
+								{{- if $rca.Type -}}
+									<span
+										class="ml-2 px-2 py-0.5 rounded text-sm font-sans bg-slate-200 inline-block">
+										{{- $rca.Type -}}
+									</span>
+								{{- end -}}
 							</div>
 						{{- end -}}
 					</div>

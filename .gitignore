@@ -27,4 +27,5 @@ scripts/anreicherung/.env
 scripts/anreicherung/.venv/
 scripts/anreicherung/results*/images/
 scripts/anreicherung/results*/results_data.js
+scripts/anreicherung/results_full/results.jsonl
 __pycache__/
