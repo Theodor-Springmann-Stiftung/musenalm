@@ -466,9 +466,10 @@ const (
 	PLACES_FICTIONAL_FIELD  = "fictional"
 	PLACES_PSEUDONYMS_FIELD = "pseudonyms"
 
-	SERIES_TITLE_FIELD      = "title"
-	SERIES_PSEUDONYMS_FIELD = "pseudonyms"
-	SERIES_FREQUENCY_FIELD  = "frequency"
+	SERIES_TITLE_FIELD       = "title"
+	SERIES_PSEUDONYMS_FIELD  = "pseudonyms"
+	SERIES_FREQUENCY_FIELD   = "frequency"
+	SERIES_ENTRY_ORDER_FIELD = "entry_order"
 
 	RELATION_TYPE_FIELD       = "type"
 	RELATION_CONJECTURE_FIELD = "conjecture"

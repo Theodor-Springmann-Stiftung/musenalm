@@ -65,6 +65,7 @@ type SeriesDisplay struct {
 	MusenalmID int
 	Name       string
 	EditState  string
+	EntryOrder []string
 }
 
 type EntryDisplay struct {
@@ -614,12 +615,17 @@ func buildAgentDisplay(agent *dbmodels.Agent) *AgentDisplay {
 }
 
 func buildSeriesDisplay(series *dbmodels.Series) *SeriesDisplay {
+	entryOrder := series.EntryOrder()
+	if len(entryOrder) > 0 {
+		entryOrder = append([]string(nil), entryOrder...)
+	}
 	return &SeriesDisplay{
 		ID:         series.Id,
 		Id:         series.Id,
 		MusenalmID: series.MusenalmID(),
 		Name:       strings.TrimSpace(series.Title()),
 		EditState:  strings.TrimSpace(series.EditState()),
+		EntryOrder: entryOrder,
 	}
 }
 

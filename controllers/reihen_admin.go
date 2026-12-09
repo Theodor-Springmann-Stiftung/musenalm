@@ -949,32 +949,56 @@ func buildReihenBandLinksMap(series []*dbmodels.Series, entries map[string]*dbmo
 		if item == nil {
 			continue
 		}
-		result[item.Id] = buildReihenBandLinks(entries, seriesEntries[item.Id], preferredSeriesEntries[item.Id])
+		result[item.Id] = buildReihenBandLinks(item, entries, seriesEntries[item.Id], preferredSeriesEntries[item.Id])
 	}
 	return result
 }
 
-func buildReihenBandLinks(entries map[string]*dbmodels.Entry, rels []*dbmodels.REntriesSeries, preferredEntries []*dbmodels.Entry) []*ReihenBandLink {
+func buildReihenBandLinks(series *dbmodels.Series, entries map[string]*dbmodels.Entry, rels []*dbmodels.REntriesSeries, preferredEntries []*dbmodels.Entry) []*ReihenBandLink {
 	links := make([]*ReihenBandLink, 0, len(preferredEntries)+len(rels))
+	seen := make(map[string]struct{}, len(preferredEntries)+len(rels))
 	for _, entry := range preferredEntries {
-		if entry == nil {
+		if entry == nil || entry.Id == "" {
 			continue
 		}
+		if _, dup := seen[entry.Id]; dup {
+			continue
+		}
+		seen[entry.Id] = struct{}{}
 		links = append(links, &ReihenBandLink{Entry: entry})
 	}
-	for _, rel := range sortSeriesRelationsForAdmin(rels, entries) {
-		if rel == nil {
+	for _, rel := range rels {
+		if rel == nil || rel.Entry() == "" {
+			continue
+		}
+		if _, dup := seen[rel.Entry()]; dup {
 			continue
 		}
 		entry := entries[rel.Entry()]
 		if entry == nil {
 			continue
 		}
+		seen[entry.Id] = struct{}{}
 		links = append(links, &ReihenBandLink{
 			Entry:    entry,
 			Relation: rel,
 		})
 	}
+	var entryOrder []string
+	if series != nil {
+		entryOrder = series.EntryOrder()
+	}
+	dbmodels.SortSeriesItems(links, entryOrder, func(link *ReihenBandLink) dbmodels.SeriesEntrySortKey {
+		if link == nil || link.Entry == nil {
+			return dbmodels.SeriesEntrySortKey{}
+		}
+		return dbmodels.SeriesEntrySortKey{
+			EntryID:        link.Entry.Id,
+			Year:           link.Entry.Year(),
+			PreferredTitle: link.Entry.PreferredTitle(),
+			MusenalmID:     link.Entry.MusenalmID(),
+		}
+	})
 	return links
 }
 
@@ -1048,7 +1072,7 @@ func (p *ReihenAdminPage) buildSingleSeriesRowData(app core.App, id string, req 
 	data := map[string]any{
 		"series":       series,
 		"editor_user":  editorUser,
-		"band_links":   buildReihenBandLinks(entriesMap, relations, preferredEntries),
+		"band_links":   buildReihenBandLinks(series, entriesMap, relations, preferredEntries),
 		"can_edit":     req.IsAdmin() || req.IsEditor(),
 		"expanded":     false,
 		"details_open": false,

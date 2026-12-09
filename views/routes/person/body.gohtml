@@ -168,10 +168,9 @@
 						</div>
 					{{ end }}
 					<div class="">
-						{{- $bds := index $model.result.EntriesSeries $r.Id -}}
-						{{- $preferred := index $model.result.PreferredEntries $r.Id -}}
-						{{ template "personreiherelations" (Arr $r $bds true
-							$model.result.EntriesAgents $preferred)
+						{{- $entryIDs := index $model.result.OrderedEntryIDs $r.Id -}}
+						{{ template "personreiherelations" (Arr $r $entryIDs true
+							$model.result.EntriesAgents)
 						}}
 					</div>
 				</div>

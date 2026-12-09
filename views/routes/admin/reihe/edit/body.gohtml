@@ -113,6 +113,143 @@
 				<div class="edit-form-field col-span-3">
 					{{ template "_annotation_field" (Arr $series.Annotation "Annotation" "annotation" "" true) }}
 				</div>
+
+				{{- if not $model.is_new -}}
+				<label class="edit-form-label pt-2">Reihenfolge der Bände</label>
+				<div class="edit-form-field col-span-3">
+					<series-entry-order class="series-order-card block">
+						<input
+							type="hidden"
+							name="entry_order_mode"
+							data-role="series-order-mode-input"
+							value="{{- if $model.result.HasCustomOrder -}}custom{{- else -}}default{{- end -}}" />
+						<input
+							type="hidden"
+							name="entry_order"
+							data-role="series-order-input"
+							value="{{ $model.result.EntryOrderJSON }}" />
+
+						<div class="series-order-header">
+							<div class="flex flex-wrap items-center gap-2 min-w-0">
+								<span
+									data-role="series-order-mode-badge"
+									data-mode="{{- if $model.result.HasCustomOrder -}}custom{{- else -}}default{{- end -}}"
+									class="series-order-mode-badge">
+									{{- if $model.result.HasCustomOrder -}}Manuell sortiert{{- else -}}Nach Jahr (Standard){{- end -}}
+								</span>
+								<span data-role="series-order-hint" class="text-xs text-stone-500">
+									{{- if $model.result.HasCustomOrder -}}
+										Ziehen oder Pfeile nutzen, um die Reihenfolge anzupassen.
+									{{- else -}}
+										Bände werden automatisch nach Jahr sortiert. Ziehen aktiviert manuelle Sortierung.
+									{{- end -}}
+								</span>
+							</div>
+							{{- if gt (len $model.result.Entries) 1 -}}
+							<button
+								type="button"
+								data-role="series-order-reset"
+								class="series-order-reset-btn"
+								{{- if not $model.result.HasCustomOrder }} disabled{{- end -}}>
+								<i class="ri-sort-asc"></i>
+								<span>Nach Jahr sortieren</span>
+							</button>
+							{{- end -}}
+						</div>
+
+						{{- if gt (len $model.result.Entries) 0 -}}
+						<div data-role="series-order-list" class="series-order-list">
+							{{- range $idx, $entry := $model.result.Entries -}}
+							{{- $isSecondary := not (index $model.result.PreferredEntryIDs $entry.Id) -}}
+							{{- $displayTitle := $entry.PreferredTitle -}}
+							{{- if not $displayTitle -}}
+								{{- if ne $entry.Year 0 -}}
+									{{- $displayTitle = printf "%d" $entry.Year -}}
+								{{- else -}}
+									{{- $displayTitle = "[o.J.]" -}}
+								{{- end -}}
+							{{- end -}}
+							<div
+								class="series-order-item"
+								data-role="series-order-item"
+								data-entry-id="{{ $entry.Id }}"
+								data-year="{{ $entry.Year }}"
+								data-title="{{ $entry.PreferredTitle }}"
+								data-musenalm-id="{{ $entry.MusenalmID }}">
+								<div class="series-order-controls">
+									<span
+										class="series-order-drag-handle"
+										data-role="series-order-drag-handle"
+										draggable="true"
+										title="Zum Verschieben ziehen"
+										aria-label="Zum Verschieben ziehen">
+										<i class="ri-draggable"></i>
+									</span>
+									<div class="series-order-step-buttons">
+										<button
+											type="button"
+											class="series-order-step-btn"
+											data-role="series-order-up"
+											title="Nach oben"
+											aria-label="Nach oben"
+											{{- if eq $idx 0 }} disabled{{- end -}}>
+											<i class="ri-arrow-up-s-line"></i>
+										</button>
+										<button
+											type="button"
+											class="series-order-step-btn"
+											data-role="series-order-down"
+											title="Nach unten"
+											aria-label="Nach unten"
+											{{- if eq (Add $idx 1) (len $model.result.Entries) }} disabled{{- end -}}>
+											<i class="ri-arrow-down-s-line"></i>
+										</button>
+									</div>
+									<span class="series-order-index" data-role="series-order-index">{{ Add $idx 1 }}.</span>
+								</div>
+
+								<div class="series-order-main min-w-0">
+									<div class="flex flex-wrap items-center gap-1.5 min-w-0">
+										<span class="series-order-title truncate {{- if eq $entry.EditState "Edited" }} font-semibold{{- end -}}" title="{{ $displayTitle }}">
+											{{ $displayTitle }}
+										</span>
+										<i
+											class="status-icon text-sm shrink-0 {{- if eq $entry.EditState "Edited" }} ri-checkbox-circle-line{{- else if eq $entry.EditState "Seen" }} ri-information-line{{- else if eq $entry.EditState "Review" }} ri-search-line{{- else if eq $entry.EditState "ToDo" }} ri-list-check{{- else }} ri-forbid-2-line{{- end }}"
+											data-status="{{ $entry.EditState }}"
+											data-tippy-content="{{- if eq $entry.EditState "Unknown" -}}Gesucht{{- else if eq $entry.EditState "ToDo" -}}Zu erledigen{{- else if eq $entry.EditState "Review" -}}Überprüfen{{- else if eq $entry.EditState "Seen" -}}Autopsiert{{- else if eq $entry.EditState "Edited" -}}Vollständig Erfasst{{- else -}}{{ $entry.EditState }}{{- end -}}"
+											data-tippy-placement="top"></i>
+										{{- if $isSecondary -}}
+										<span class="series-order-secondary-badge" title="Über Sekundärreihe verknüpft">Verknüpft</span>
+										{{- end -}}
+									</div>
+								</div>
+
+								<div class="series-order-meta">
+									<span class="series-order-year">
+										{{- if ne $entry.Year 0 -}}{{ $entry.Year }}{{- else -}}[o.J.]{{- end -}}
+									</span>
+									<span class="series-order-alm">Alm {{ $entry.MusenalmID }}</span>
+									<a
+										href="/admin/almanach/{{ $entry.MusenalmID }}/edit/"
+										target="_blank"
+										rel="noopener"
+										class="series-order-edit-link"
+										title="Band in neuem Tab bearbeiten"
+										aria-label="Band in neuem Tab bearbeiten">
+										<i class="ri-external-link-line"></i>
+									</a>
+								</div>
+							</div>
+							{{- end -}}
+						</div>
+						{{- else -}}
+						<div class="px-3 py-3 text-sm italic text-stone-500">
+							Noch keine Bände mit dieser Reihe verknüpft.
+						</div>
+						{{- end -}}
+					</series-entry-order>
+				</div>
+				{{- end -}}
 			</div>
 
 			<div class="simple-entity-side-column">

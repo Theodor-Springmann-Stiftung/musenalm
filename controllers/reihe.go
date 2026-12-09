@@ -64,6 +64,7 @@ func (p *ReihePage) Setup(router *router.Router[*core.RequestEvent], ia pagemode
 			return engine.Response404(e, err, data)
 		}
 		data["preferred_entries"] = preferredEntries
+		data["ordered_entry_ids"] = orderedSeriesEntryIDsForSeries(reihe, preferredEntries, rmap[reihe.Id], musenalmApp)
 
 		return p.Get(e, engine, data)
 

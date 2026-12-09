@@ -1455,4 +1455,87 @@
 	.trix-button--dialog[value="Unlink"] {
 		@apply bg-stone-200 text-gray-800 hover:bg-stone-300 active:bg-stone-400;
 	}
+
+	/* Series entry ordering component */
+	.series-order-card {
+		@apply bg-white border border-slate-300 rounded-xs overflow-hidden;
+	}
+
+	.series-order-header {
+		@apply flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-stone-50 border-b border-slate-200;
+	}
+
+	.series-order-mode-badge {
+		@apply inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-stone-200 text-stone-700;
+	}
+
+	.series-order-mode-badge[data-mode="custom"] {
+		@apply bg-amber-100 text-amber-900 border border-amber-200;
+	}
+
+	.series-order-reset-btn {
+		@apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs text-xs font-medium
+		       border border-slate-300 bg-white text-slate-700 hover:bg-slate-50
+		       disabled:opacity-50 disabled:hover:bg-white transition-colors;
+	}
+
+	.series-order-list {
+		@apply divide-y divide-stone-200 max-h-[26rem] overflow-y-auto;
+	}
+
+	.series-order-item {
+		@apply flex items-center gap-2.5 px-2.5 py-1.5 bg-white hover:bg-stone-50 transition-colors;
+	}
+
+	.series-order-item.is-dragging {
+		@apply opacity-50 bg-amber-50;
+	}
+
+	.series-order-controls {
+		@apply flex items-center gap-1 shrink-0;
+	}
+
+	.series-order-drag-handle {
+		@apply inline-flex items-center justify-center w-6 h-6 rounded text-stone-400 hover:text-stone-700 hover:bg-stone-100 cursor-grab active:cursor-grabbing;
+	}
+
+	.series-order-step-buttons {
+		@apply inline-flex items-center gap-0.5;
+	}
+
+	.series-order-step-btn {
+		@apply inline-flex items-center justify-center w-5 h-5 rounded text-stone-500 hover:text-slate-900 hover:bg-stone-200/70 disabled:opacity-30 disabled:hover:bg-transparent;
+	}
+
+	.series-order-index {
+		@apply w-7 text-right text-xs font-mono text-stone-500 tabular-nums;
+	}
+
+	.series-order-main {
+		@apply flex-1 min-w-0;
+	}
+
+	.series-order-title {
+		@apply text-sm text-slate-900;
+	}
+
+	.series-order-secondary-badge {
+		@apply inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 shrink-0;
+	}
+
+	.series-order-meta {
+		@apply flex items-center gap-2 shrink-0 text-xs text-stone-600;
+	}
+
+	.series-order-year {
+		@apply px-1.5 py-0.5 rounded bg-stone-100 font-mono text-stone-700;
+	}
+
+	.series-order-alm {
+		@apply font-mono text-stone-500 whitespace-nowrap;
+	}
+
+	.series-order-edit-link {
+		@apply inline-flex items-center justify-center w-6 h-6 rounded text-stone-500 hover:text-slate-900 hover:bg-stone-200/70 no-underline;
+	}
 }

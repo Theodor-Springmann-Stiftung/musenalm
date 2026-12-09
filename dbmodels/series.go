@@ -1,6 +1,8 @@
 package dbmodels
 
 import (
+	"log/slog"
+
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 )
@@ -99,4 +101,46 @@ func (s *Series) SetEditor(editor string) {
 
 func (s *Series) Updated() types.DateTime {
 	return s.GetDateTime(UPDATED_FIELD)
+}
+
+func (s *Series) EntryOrder() []string {
+	if s == nil {
+		return nil
+	}
+	val := s.Get(SERIES_ENTRY_ORDER_FIELD)
+	if val == nil {
+		return nil
+	}
+	switch raw := val.(type) {
+	case []string:
+		return NormalizeSeriesEntryOrder(raw, nil)
+	case []any:
+		ids := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if str, ok := item.(string); ok {
+				ids = append(ids, str)
+			}
+		}
+		return NormalizeSeriesEntryOrder(ids, nil)
+	}
+
+	var ids []string
+	if err := s.UnmarshalJSONField(SERIES_ENTRY_ORDER_FIELD, &ids); err != nil {
+		slog.Error("Error unmarshalling series entry_order", "series_id", s.Id, "error", err)
+		return nil
+	}
+	return NormalizeSeriesEntryOrder(ids, nil)
+}
+
+func (s *Series) SetEntryOrder(ids []string) {
+	normalized := NormalizeSeriesEntryOrder(ids, nil)
+	if len(normalized) == 0 {
+		s.Set(SERIES_ENTRY_ORDER_FIELD, nil)
+		return
+	}
+	s.Set(SERIES_ENTRY_ORDER_FIELD, normalized)
+}
+
+func (s *Series) HasCustomEntryOrder() bool {
+	return len(s.EntryOrder()) > 0
 }

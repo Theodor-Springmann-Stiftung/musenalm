@@ -25,6 +25,7 @@ import { ExportManager } from "./export-manager.js";
 import { ContentTypeSelect } from "./content-type-select.js";
 import { ContentPersonRelations } from "./content-person-relations.js";
 import { ContentSeriesRelations } from "./content-series-relations.js";
+import { SeriesEntryOrder } from "./series-entry-order.js";
 import {
 	HookupRBChange,
 	closeAdminStatusMenus,
@@ -65,6 +66,7 @@ const ELEMENT_DEFINITIONS = [
 	["content-type-select", ContentTypeSelect],
 	["content-person-relations", ContentPersonRelations],
 	["content-series-relations", ContentSeriesRelations],
+	["series-entry-order", SeriesEntryOrder],
 ];
 
 window.lookupSeriesValue = ({ item }) => item?.id || "";

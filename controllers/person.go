@@ -58,6 +58,7 @@ type AgentResult struct {
 	BResult          []*dbmodels.Series                    // Sorted
 	EntriesSeries    map[string][]*dbmodels.REntriesSeries // KEY: Series ID, secondary only
 	PreferredEntries map[string][]*dbmodels.Entry          // KEY: Series ID, preferred only
+	OrderedEntryIDs  map[string][]string                   // KEY: Series ID, unified ordered entry IDs
 	EntriesAgents    map[string][]*dbmodels.REntriesAgents // KEY: Entry ID
 	EntryCount       int
 
@@ -205,6 +206,7 @@ func (p *AgentResult) FilterEntriesByPerson(musenalmApp *app.App, id string, res
 		}
 	}
 
+	res.OrderedEntryIDs = buildOrderedSeriesEntryIDsMap(series, preferredEntries, entriesseriesmap, musenalmApp)
 	res.BResult = series
 
 	return nil

@@ -24,6 +24,7 @@ type SearchResultBaende struct {
 	EntriesSeries          map[string][]*dbmodels.REntriesSeries // <- Key: Entry ID, secondary only
 	SeriesEntries          map[string][]*dbmodels.REntriesSeries // <- Key: Series ID, secondary only
 	PreferredSeriesEntries map[string][]*dbmodels.Entry           // <- Key: Series ID, preferred entries
+	OrderedSeriesEntries   map[string][]*dbmodels.Entry           // <- Key: Series ID, unified ordered entries
 	EntriesAgents          map[string][]*dbmodels.REntriesAgents  // <- Key: Entry ID
 
 	Pages []int
@@ -36,6 +37,7 @@ func EmptyResultBaende() *SearchResultBaende {
 		EntriesSeries:          make(map[string][]*dbmodels.REntriesSeries),
 		SeriesEntries:          make(map[string][]*dbmodels.REntriesSeries),
 		PreferredSeriesEntries: make(map[string][]*dbmodels.Entry),
+		OrderedSeriesEntries:   make(map[string][]*dbmodels.Entry),
 		EntriesAgents:          make(map[string][]*dbmodels.REntriesAgents),
 	}
 }
@@ -122,6 +124,7 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 	}
 
 	hits := []string{}
+	orderedSeriesEntries := make(map[string][]*dbmodels.Entry)
 	var pages []int
 	if params.Sort == "series" {
 		seenSeriesHits := map[string]struct{}{}
@@ -147,7 +150,9 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 		})
 		seriesCountMap := make(map[string]int, len(seenSeriesHits))
 		for sid := range seenSeriesHits {
-			seriesCountMap[sid] = len(invrelationsmap[sid]) + len(preferredSeriesMap[sid])
+			merged := mergeSeriesEntriesForSearch(preferredSeriesMap[sid], invrelationsmap[sid], entriesmap, app.GetSeriesDisplay(sid).EntryOrder)
+			orderedSeriesEntries[sid] = merged
+			seriesCountMap[sid] = len(merged)
 		}
 		pages = PagesMapCounts(hits, seriesCountMap, DEFAULT_PAGESIZE_BAENDE)
 	} else {
@@ -174,10 +179,42 @@ func NewSearchBaende(app *musenalmapp.App, params SearchParameters) (*SearchResu
 		EntriesSeries:          relationsmap,
 		SeriesEntries:          invrelationsmap,
 		PreferredSeriesEntries: preferredSeriesMap,
+		OrderedSeriesEntries:   orderedSeriesEntries,
 		EntriesAgents:          relationsagentsmap,
 		Pages:                  pages,
 	}, nil
 
+}
+
+func mergeSeriesEntriesForSearch(preferred []*dbmodels.Entry, relations []*dbmodels.REntriesSeries, entriesMap map[string]*dbmodels.Entry, entryOrder []string) []*dbmodels.Entry {
+	merged := make([]*dbmodels.Entry, 0, len(preferred)+len(relations))
+	seen := make(map[string]struct{}, len(preferred)+len(relations))
+	for _, entry := range preferred {
+		if entry == nil || entry.Id == "" {
+			continue
+		}
+		if _, dup := seen[entry.Id]; dup {
+			continue
+		}
+		seen[entry.Id] = struct{}{}
+		merged = append(merged, entry)
+	}
+	for _, rel := range relations {
+		if rel == nil || rel.Entry() == "" {
+			continue
+		}
+		if _, dup := seen[rel.Entry()]; dup {
+			continue
+		}
+		entry := entriesMap[rel.Entry()]
+		if entry == nil {
+			continue
+		}
+		seen[entry.Id] = struct{}{}
+		merged = append(merged, entry)
+	}
+	dbmodels.SortEntriesForSeries(merged, entryOrder)
+	return merged
 }
 
 func (r SearchResultBaende) PagesCount() int {

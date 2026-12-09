@@ -340,6 +340,7 @@ func testCanonicalSeriesCollection() *core.Collection {
 		&core.TextField{Name: dbmodels.SERIES_PSEUDONYMS_FIELD},
 		&core.TextField{Name: dbmodels.REFERENCES_FIELD},
 		&core.TextField{Name: dbmodels.SERIES_FREQUENCY_FIELD},
+		&core.JSONField{Name: dbmodels.SERIES_ENTRY_ORDER_FIELD},
 		&core.TextField{Name: dbmodels.EDITOR_FIELD},
 	)
 	dbmodels.SetMusenalmIDField(&fields)

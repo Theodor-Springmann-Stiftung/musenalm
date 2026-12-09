@@ -6,8 +6,8 @@
 		{{ if and .search $model.result.IDSeries }}
 			<div class="mb-1 max-w-[60rem] hyphens-auto">
 				{{ range $id, $r := $model.result.IDSeries }}
-					{{ template "_reihe" (Arr $r $model.result.EntriesSeries
-					true false false $model.request $model.result.PreferredEntries) }}
+					{{ template "_reihe" (Arr $r $model.result.OrderedEntryIDs
+					true false false $model.request) }}
 				{{ end }}
 			</div>
 		{{ end }}
@@ -15,8 +15,8 @@
 		{{ if $model.result.Series }}
 			<div class="mb-1 max-w-[60rem] hyphens-auto">
 				{{ range $id, $r := $model.result.Series }}
-					{{ template "_reihe" (Arr $r $model.result.EntriesSeries false false
-						false $model.request $model.result.PreferredEntries)
+					{{ template "_reihe" (Arr $r $model.result.OrderedEntryIDs false false
+						false $model.request)
 					}}
 				{{ end }}
 			</div>
@@ -46,8 +46,8 @@
 			</div>
 			<div class="mb-1 max-w-[60rem] hyphens-auto">
 				{{ range $id, $r := $model.result.AltSeries }}
-					{{ template "_reihe" (Arr $r $model.result.EntriesSeries
-					false true true $model.request $model.result.PreferredEntries) }}
+					{{ template "_reihe" (Arr $r $model.result.OrderedEntryIDs
+					false true true $model.request) }}
 				{{ end }}
 			</div>
 		{{ end }}

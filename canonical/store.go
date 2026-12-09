@@ -68,14 +68,16 @@ type PlaceInput struct {
 }
 
 type SeriesInput struct {
-	Title      string
-	Pseudonyms string
-	Annotation string
-	References string
-	Frequency  string
-	Status     string
-	Comment    string
-	EditorID   string
+	Title            string
+	Pseudonyms       string
+	Annotation       string
+	References       string
+	Frequency        string
+	Status           string
+	Comment          string
+	EditorID         string
+	EntryOrder       []string
+	UpdateEntryOrder bool
 }
 
 type EntryInput struct {
@@ -386,6 +388,17 @@ func (s *Store) UpdateSeries(tx core.App, series *dbmodels.Series, input SeriesI
 	}
 	titleChanged := series.Title() != strings.TrimSpace(input.Title)
 	s.applySeriesInput(series, input)
+	if input.UpdateEntryOrder {
+		if len(input.EntryOrder) == 0 {
+			series.SetEntryOrder(nil)
+		} else {
+			linkedIDs, err := s.linkedSeriesEntryIDSet(tx, series.Id)
+			if err != nil {
+				return err
+			}
+			series.SetEntryOrder(dbmodels.NormalizeSeriesEntryOrder(input.EntryOrder, linkedIDs))
+		}
+	}
 	if err := tx.Save(series); err != nil {
 		return err
 	}
@@ -487,6 +500,7 @@ func (s *Store) UpdateEntry(tx core.App, entry *dbmodels.Entry, input EntryInput
 	if err := validateEntryInput(input); err != nil {
 		return err
 	}
+	previousSeriesID := strings.TrimSpace(entry.Series())
 	updateMode := EntryFTSEntryOnly
 	if entry.PreferredTitle() != strings.TrimSpace(input.PreferredTitle) || entry.Year() != *input.Year {
 		updateMode = EntryFTSEntryAndContents
@@ -494,6 +508,17 @@ func (s *Store) UpdateEntry(tx core.App, entry *dbmodels.Entry, input EntryInput
 	s.applyEntryInput(entry, input)
 	if err := tx.Save(entry); err != nil {
 		return err
+	}
+	if previousSeriesID != "" && previousSeriesID != strings.TrimSpace(entry.Series()) {
+		stillLinked, err := s.entryLinkedToSeries(tx, entry.Id, previousSeriesID)
+		if err != nil {
+			return err
+		}
+		if !stillLinked {
+			if err := s.pruneEntryFromSeriesOrders(tx, []string{previousSeriesID}, entry.Id, effects); err != nil {
+				return err
+			}
+		}
 	}
 	if effects != nil {
 		effects.InvalidateSortedEntries = true
@@ -617,6 +642,8 @@ func (s *Store) SaveEntrySeriesRelations(tx core.App, entry *dbmodels.Entry, pre
 		return collection, nil
 	}
 
+	removedSeriesIDs := make([]string, 0)
+
 	for _, relation := range relations {
 		relationID := strings.TrimSpace(relation.ID)
 		if relationID == "" {
@@ -630,9 +657,13 @@ func (s *Store) SaveEntrySeriesRelations(tx core.App, entry *dbmodels.Entry, pre
 		if proxy.Entry() != entry.Id {
 			return validationErrorf("Relation %s gehört zu einem anderen Eintrag.", relationID)
 		}
+		oldSeriesID := strings.TrimSpace(proxy.Series())
 		s.applyEntrySeriesRelation(proxy, entry.Id, relation)
 		if err := tx.Save(proxy); err != nil {
 			return err
+		}
+		if oldSeriesID != "" && oldSeriesID != strings.TrimSpace(proxy.Series()) {
+			removedSeriesIDs = append(removedSeriesIDs, oldSeriesID)
 		}
 	}
 
@@ -649,8 +680,12 @@ func (s *Store) SaveEntrySeriesRelations(tx core.App, entry *dbmodels.Entry, pre
 		if proxy.Entry() != entry.Id {
 			continue
 		}
+		oldSeriesID := strings.TrimSpace(proxy.Series())
 		if err := tx.Delete(record); err != nil {
 			return err
+		}
+		if oldSeriesID != "" {
+			removedSeriesIDs = append(removedSeriesIDs, oldSeriesID)
 		}
 	}
 
@@ -666,6 +701,22 @@ func (s *Store) SaveEntrySeriesRelations(tx core.App, entry *dbmodels.Entry, pre
 		proxy := dbmodels.NewREntriesSeries(core.NewRecord(found))
 		s.applyEntrySeriesRelation(proxy, entry.Id, relation)
 		if err := tx.Save(proxy); err != nil {
+			return err
+		}
+	}
+
+	if len(removedSeriesIDs) > 0 {
+		toPrune := make([]string, 0, len(removedSeriesIDs))
+		for _, seriesID := range removedSeriesIDs {
+			stillLinked, err := s.entryLinkedToSeries(tx, entry.Id, seriesID)
+			if err != nil {
+				return err
+			}
+			if !stillLinked {
+				toPrune = append(toPrune, seriesID)
+			}
+		}
+		if err := s.pruneEntryFromSeriesOrders(tx, toPrune, entry.Id, effects); err != nil {
 			return err
 		}
 	}
@@ -757,6 +808,18 @@ func (s *Store) SaveEntryAgentRelations(tx core.App, entry *dbmodels.Entry, rela
 }
 
 func (s *Store) DeleteEntry(tx core.App, entry *dbmodels.Entry, opts DeleteOptions, effects *MutationEffects) error {
+	affectedSeriesIDs := make([]string, 0, 2)
+	if sid := strings.TrimSpace(entry.Series()); sid != "" {
+		affectedSeriesIDs = append(affectedSeriesIDs, sid)
+	}
+	if seriesRels, err := dbmodels.REntriesSeries_Entry(tx, entry.Id); err == nil {
+		for _, rel := range seriesRels {
+			if sid := strings.TrimSpace(rel.Series()); sid != "" {
+				affectedSeriesIDs = append(affectedSeriesIDs, sid)
+			}
+		}
+	}
+
 	if err := s.deleteEntryRelations(tx, entry.Id); err != nil {
 		return err
 	}
@@ -772,6 +835,9 @@ func (s *Store) DeleteEntry(tx core.App, entry *dbmodels.Entry, opts DeleteOptio
 		return err
 	}
 	if err := tx.Delete(record); err != nil {
+		return err
+	}
+	if err := s.pruneEntryFromSeriesOrders(tx, affectedSeriesIDs, entry.Id, effects); err != nil {
 		return err
 	}
 	if effects != nil {
@@ -1631,6 +1697,99 @@ func (s *Store) deleteEntryContents(tx core.App, entryID string) error {
 
 func (s *Store) preferredSeriesEntries(app core.App, seriesID string) ([]*dbmodels.Entry, error) {
 	return dbmodels.Entries_Series(app, seriesID)
+}
+
+func (s *Store) linkedSeriesEntryIDSet(tx core.App, seriesID string) (map[string]struct{}, error) {
+	linked := map[string]struct{}{}
+	preferredEntries, err := dbmodels.Entries_Series(tx, seriesID)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range preferredEntries {
+		if entry != nil && entry.Id != "" {
+			linked[entry.Id] = struct{}{}
+		}
+	}
+	relations, err := dbmodels.REntriesSeries_Seriess(tx, []any{seriesID})
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range relations {
+		if rel != nil && rel.Entry() != "" {
+			linked[rel.Entry()] = struct{}{}
+		}
+	}
+	return linked, nil
+}
+
+func (s *Store) entryLinkedToSeries(tx core.App, entryID string, seriesID string) (bool, error) {
+	seriesID = strings.TrimSpace(seriesID)
+	entryID = strings.TrimSpace(entryID)
+	if seriesID == "" || entryID == "" {
+		return false, nil
+	}
+	if entry, err := dbmodels.Entries_ID(tx, entryID); err == nil && entry != nil {
+		if strings.TrimSpace(entry.Series()) == seriesID {
+			return true, nil
+		}
+	}
+	relations, err := dbmodels.REntriesSeries_Entry(tx, entryID)
+	if err != nil {
+		return false, err
+	}
+	for _, rel := range relations {
+		if rel != nil && strings.TrimSpace(rel.Series()) == seriesID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) pruneEntryFromSeriesOrders(tx core.App, seriesIDs []string, entryID string, effects *MutationEffects) error {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" || len(seriesIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(seriesIDs))
+	for _, rawSeriesID := range seriesIDs {
+		seriesID := strings.TrimSpace(rawSeriesID)
+		if seriesID == "" {
+			continue
+		}
+		if _, dup := seen[seriesID]; dup {
+			continue
+		}
+		seen[seriesID] = struct{}{}
+
+		series, err := dbmodels.Series_ID(tx, seriesID)
+		if err != nil || series == nil {
+			continue
+		}
+		current := series.EntryOrder()
+		if len(current) == 0 {
+			continue
+		}
+		updated := make([]string, 0, len(current))
+		changed := false
+		for _, id := range current {
+			if id == entryID {
+				changed = true
+				continue
+			}
+			updated = append(updated, id)
+		}
+		if !changed {
+			continue
+		}
+		series.SetEntryOrder(updated)
+		if err := tx.Save(series); err != nil {
+			return err
+		}
+		if effects != nil {
+			effects.MarkSeriesUpdated(series.Id, false)
+		}
+	}
+	return nil
 }
 
 func nextMusenalmID(app core.App, table string) (int, error) {

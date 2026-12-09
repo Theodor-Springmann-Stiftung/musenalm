@@ -122,6 +122,7 @@ func seriesFields() core.FieldsList {
 		&core.TextField{Name: dbmodels.SERIES_PSEUDONYMS_FIELD, Required: false},
 		&core.TextField{Name: dbmodels.REFERENCES_FIELD, Required: false},
 		&core.TextField{Name: dbmodels.SERIES_FREQUENCY_FIELD, Required: false},
+		&core.JSONField{Name: dbmodels.SERIES_ENTRY_ORDER_FIELD, Required: false},
 	)
 
 	dbmodels.SetCreatedUpdatedFields(&fields)

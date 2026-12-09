@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -46,17 +47,20 @@ func (p *ReiheEditPage) Setup(router *router.Router[*core.RequestEvent], ia page
 }
 
 type ReiheEditResult struct {
-	Series           *dbmodels.Series
-	User             *dbmodels.User
-	Prev             *dbmodels.Series
-	Next             *dbmodels.Series
-	PrevMusenalm     *dbmodels.Series
-	NextMusenalm     *dbmodels.Series
-	Entries          []*dbmodels.Entry
-	Contents         []*dbmodels.Content
-	ContentEntries   map[string]*dbmodels.Entry
-	ContentTypes     map[string][]string
-	PreferredEntries []*dbmodels.Entry
+	Series            *dbmodels.Series
+	User              *dbmodels.User
+	Prev              *dbmodels.Series
+	Next              *dbmodels.Series
+	PrevMusenalm      *dbmodels.Series
+	NextMusenalm      *dbmodels.Series
+	Entries           []*dbmodels.Entry
+	Contents          []*dbmodels.Content
+	ContentEntries    map[string]*dbmodels.Entry
+	ContentTypes      map[string][]string
+	PreferredEntries  []*dbmodels.Entry
+	PreferredEntryIDs map[string]bool
+	HasCustomOrder    bool
+	EntryOrderJSON    string
 }
 
 func NewReiheEditResult(app core.App, id string) (*ReiheEditResult, error) {
@@ -84,12 +88,13 @@ func NewReiheEditResult(app core.App, id string) (*ReiheEditResult, error) {
 		app.Logger().Error("Failed to load series Musenalm neighbors", "series", series.Id, "error", err)
 	}
 
+	entryOrder := series.EntryOrder()
 	entries, _, err := Entries_Series_IDs(app, []any{series.Id})
 	if err != nil {
 		app.Logger().Error("Failed to load series entries", "series", series.Id, "error", err)
 	}
 	if len(entries) > 0 {
-		dbmodels.Sort_Entries_Year_Title(entries)
+		dbmodels.SortEntriesForSeries(entries, entryOrder)
 	}
 
 	contents, contentEntries, contentTypes, err := seriesContentsDetails(app, entries)
@@ -104,22 +109,38 @@ func NewReiheEditResult(app core.App, id string) (*ReiheEditResult, error) {
 	if err != nil {
 		app.Logger().Error("Failed to load preferred series entries", "series", series.Id, "error", err)
 	}
+	preferredEntryIDs := make(map[string]bool, len(preferredEntries))
+	for _, entry := range preferredEntries {
+		if entry != nil && entry.Id != "" {
+			preferredEntryIDs[entry.Id] = true
+		}
+	}
 	if len(preferredEntries) > 0 {
-		dbmodels.Sort_Entries_Year_Title(preferredEntries)
+		dbmodels.SortEntriesForSeries(preferredEntries, entryOrder)
+	}
+
+	entryOrderJSON := "[]"
+	if len(entryOrder) > 0 {
+		if encoded, err := json.Marshal(entryOrder); err == nil {
+			entryOrderJSON = string(encoded)
+		}
 	}
 
 	return &ReiheEditResult{
-		Series:           series,
-		User:             user,
-		Prev:             prev,
-		Next:             next,
-		PrevMusenalm:     prevMusenalm,
-		NextMusenalm:     nextMusenalm,
-		Entries:          entries,
-		Contents:         contents,
-		ContentEntries:   contentEntries,
-		ContentTypes:     contentTypes,
-		PreferredEntries: preferredEntries,
+		Series:            series,
+		User:              user,
+		Prev:              prev,
+		Next:              next,
+		PrevMusenalm:      prevMusenalm,
+		NextMusenalm:      nextMusenalm,
+		Entries:           entries,
+		Contents:          contents,
+		ContentEntries:    contentEntries,
+		ContentTypes:      contentTypes,
+		PreferredEntries:  preferredEntries,
+		PreferredEntryIDs: preferredEntryIDs,
+		HasCustomOrder:    len(entryOrder) > 0,
+		EntryOrderJSON:    entryOrderJSON,
 	}, nil
 }
 
@@ -156,6 +177,17 @@ func (p *ReiheEditPage) renderError(engine *templating.Engine, app core.App, e *
 		title := strings.TrimSpace(formdata.Title)
 		status := strings.TrimSpace(formdata.Status)
 		applySeriesForm(result.Series, *formdata, title, status, nil)
+		if order, update, err := parseSeriesEntryOrderForm(formdata.EntryOrderMode, formdata.EntryOrder); err == nil && update {
+			result.HasCustomOrder = len(order) > 0
+			if len(order) > 0 {
+				if encoded, err := json.Marshal(order); err == nil {
+					result.EntryOrderJSON = string(encoded)
+				}
+			} else {
+				result.EntryOrderJSON = "[]"
+			}
+			dbmodels.SortEntriesForSeries(result.Entries, order)
+		}
 	}
 	data["result"] = result
 	data["error"] = message
@@ -296,15 +328,40 @@ func preferredSeriesEntries(app core.App, seriesID string) ([]*dbmodels.Entry, e
 }
 
 type reiheEditForm struct {
-	CSRFToken  string `form:"csrf_token"`
-	SaveAction string `form:"save_action"`
-	Title      string `form:"title"`
-	Pseudonyms string `form:"pseudonyms"`
-	Annotation string `form:"annotation"`
-	References string `form:"references"`
-	Frequency  string `form:"frequency"`
-	Status     string `form:"status"`
-	Comment    string `form:"edit_comment"`
+	CSRFToken      string `form:"csrf_token"`
+	SaveAction     string `form:"save_action"`
+	Title          string `form:"title"`
+	Pseudonyms     string `form:"pseudonyms"`
+	Annotation     string `form:"annotation"`
+	References     string `form:"references"`
+	Frequency      string `form:"frequency"`
+	Status         string `form:"status"`
+	Comment        string `form:"edit_comment"`
+	EntryOrderMode string `form:"entry_order_mode"`
+	EntryOrder     string `form:"entry_order"`
+}
+
+func parseSeriesEntryOrderForm(mode string, rawJSON string) ([]string, bool, error) {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return nil, false, nil
+	}
+	if mode == "default" {
+		return nil, true, nil
+	}
+	if mode != "custom" {
+		return nil, false, fmt.Errorf("ungültiger Sortiermodus")
+	}
+
+	rawJSON = strings.TrimSpace(rawJSON)
+	if rawJSON == "" {
+		return nil, true, nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(rawJSON), &ids); err != nil {
+		return nil, false, fmt.Errorf("ungültige Reihenfolge der Bände")
+	}
+	return dbmodels.NormalizeSeriesEntryOrder(ids, nil), true, nil
 }
 
 func applySeriesForm(series *dbmodels.Series, formdata reiheEditForm, title string, status string, user *dbmodels.FixedUser) {
@@ -340,17 +397,24 @@ func (p *ReiheEditPage) POST(engine *templating.Engine, app core.App, ia pagemod
 			return engine.Response404(e, err, nil)
 		}
 
+		entryOrder, updateEntryOrder, err := parseSeriesEntryOrderForm(formdata.EntryOrderMode, formdata.EntryOrder)
+		if err != nil {
+			return p.renderError(engine, app, e, err.Error(), &formdata)
+		}
+
 		if err := runCanonicalMutation(app, ia, func(tx core.App, effects *canonical.MutationEffects) error {
 			editorID := req.EditorUserID()
 			return store.UpdateSeries(tx, series, canonical.SeriesInput{
-				Title:      formdata.Title,
-				Pseudonyms: formdata.Pseudonyms,
-				Annotation: formdata.Annotation,
-				References: formdata.References,
-				Frequency:  formdata.Frequency,
-				Status:     formdata.Status,
-				Comment:    formdata.Comment,
-				EditorID:   editorID,
+				Title:            formdata.Title,
+				Pseudonyms:       formdata.Pseudonyms,
+				Annotation:       formdata.Annotation,
+				References:       formdata.References,
+				Frequency:        formdata.Frequency,
+				Status:           formdata.Status,
+				Comment:          formdata.Comment,
+				EditorID:         editorID,
+				EntryOrder:       entryOrder,
+				UpdateEntryOrder: updateEntryOrder,
 			}, effects)
 		}); err != nil {
 			app.Logger().Error("Failed to save series", "series_id", series.Id, "error", err)
